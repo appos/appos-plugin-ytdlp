@@ -43,6 +43,14 @@ import { PROCESS_TIMEOUT_SECONDS, PROGRESS_REGEX } from '../constants';
 // ── Exit-code constants ────────────────────────────────────────────────
 
 /**
+ * Cancellation sentinel exit code.
+ * Returned when `isAborted()` fires before any attempt runs. Not a real
+ * process exit code — call sites should check `isAborted` / their own
+ * abort flag rather than relying on this value.
+ */
+export const EXIT_CANCELLED = -999;
+
+/**
  * SIGTERM exit code (128 + 15).
  * Observed from host ProcessRunner: `Process.terminationStatus` after SIGTERM.
  */
@@ -97,9 +105,10 @@ export interface RetryOptions {
     /**
      * Optional abort check. When provided, called before each new attempt.
      * If it returns `true`, the retry loop exits immediately with the last
-     * result (or a synthetic exit-code-0 result if no attempt ran yet).
-     * This allows external cancellation to stop the loop at attempt boundaries
-     * without waiting for the full maxAttempts cycle.
+     * result (or a synthetic `EXIT_CANCELLED` sentinel if no attempt ran yet).
+     * Call sites should check their own abort flag rather than relying on the
+     * exit code. This allows external cancellation to stop the loop at attempt
+     * boundaries without waiting for the full maxAttempts cycle.
      */
     isAborted?: () => boolean;
 }
@@ -220,8 +229,9 @@ async function retryProgressAware(
             if (lastResult) {
                 return { ...lastResult, stdout: accumulated.stdout, stderr: accumulated.stderr };
             }
-            // No attempt ran yet — return a synthetic cancelled result
-            return { exitCode: 1, stdout: accumulated.stdout, stderr: accumulated.stderr };
+            // No attempt ran yet — return a synthetic cancellation sentinel.
+            // Call sites should check their own abort flag rather than this code.
+            return { exitCode: EXIT_CANCELLED, stdout: accumulated.stdout, stderr: accumulated.stderr };
         }
 
         const previousPercent = progressOf(accumulated);

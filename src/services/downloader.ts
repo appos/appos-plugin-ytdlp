@@ -983,33 +983,85 @@ async function runOne(entry: QueueEntry): Promise<void> {
         }
 
         // Guard: do NOT create a LibraryEntry without a concrete file path.
-        // Distinguish two pathless cases:
-        //   1. "has already been recorded in the archive" — benign skip,
-        //      mark complete without library entry (file already exists).
-        //   2. Unknown parser miss — treat as failure so downstream actions
-        //      don't break on blank entries.
+        // Two pathless cases:
+        //   1. Archive-recorded/already-downloaded — try to reconcile with
+        //      an existing library entry for this URL. If found and verified,
+        //      mark complete referencing that entry. Otherwise fail with an
+        //      actionable message.
+        //   2. Unknown parser miss — fail so downstream actions don't break.
         if (!finalFilePath) {
             const isArchiveRecorded =
                 result.stdout.includes('has already been recorded') ||
                 result.stdout.includes('has already been downloaded');
 
             if (isArchiveRecorded) {
-                // Benign skip — file was already downloaded in a prior session.
-                // Mark complete without adding to library (it may already be there).
-                console.info(
-                    `[yt-dlp] archive skip for ${entry.id} — already recorded`,
+                // Try to reconcile with an existing library entry for this URL
+                const existing = state.getLibrary().find(
+                    (lib) => lib.sourceUrl === entry.url,
+                );
+
+                if (existing?.filePath) {
+                    // Verify the file still exists via getFileInfo
+                    let verified = false;
+                    try {
+                        await localCtx.fileOps.getFileInfo(existing.fileUrl);
+                        verified = true;
+                    } catch {
+                        // File no longer exists on disk
+                    }
+
+                    if (verified) {
+                        console.info(
+                            `[yt-dlp] archive skip for ${entry.id} — reconciled to existing library entry ${existing.id}`,
+                        );
+
+                        // Emit final progress tick
+                        state.broadcastToWebPanels({
+                            v: 1,
+                            type: 'download-progress',
+                            id: entry.id,
+                            percent: 100,
+                            attempt: currentAttempt,
+                            maxAttempts: currentMaxAttempts,
+                        });
+
+                        state.updateQueueEntry(entry.id, {
+                            status: 'complete',
+                            progress: 100,
+                            finalFilePath: existing.filePath,
+                            finalFileUrl: existing.fileUrl,
+                            libraryId: existing.id,
+                        });
+
+                        state.broadcastToWebPanels({
+                            v: 1,
+                            type: 'download-status',
+                            id: entry.id,
+                            status: 'complete',
+                            finalFilePath: existing.filePath,
+                            finalFileUrl: existing.fileUrl,
+                        });
+
+                        return;
+                    }
+                }
+
+                // No verified existing entry — fail with actionable message
+                console.warn(
+                    `[yt-dlp] archive skip for ${entry.id} but no verified library entry found`,
                 );
 
                 state.updateQueueEntry(entry.id, {
-                    status: 'complete',
-                    progress: 100,
+                    status: 'failed',
+                    errorMessage: 'File already in archive but could not be located on disk. Delete the .ytdlp-archive file and retry.',
                 });
 
                 state.broadcastToWebPanels({
                     v: 1,
                     type: 'download-status',
                     id: entry.id,
-                    status: 'complete',
+                    status: 'failed',
+                    errorMessage: 'File already in archive but could not be located on disk. Delete the .ytdlp-archive file and retry.',
                 });
 
                 return;
