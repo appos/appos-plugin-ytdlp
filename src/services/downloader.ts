@@ -155,11 +155,23 @@ const AUDIO_EXTRACTION_FORMATS = new Set(['mp3', 'm4a']);
 
 // ── Throttle helper ───────────────────────────────────────────────────
 
+/** Handle returned by `safeThrottle` for cleanup. */
+interface ThrottleHandle<A extends unknown[]> {
+    /** Throttled invocation — call with same args as the original function. */
+    call: (...args: A) => void;
+    /**
+     * Cancel any pending trailing timer. After this, no further deferred
+     * invocations will fire. Call before writing terminal state.
+     */
+    cancel: () => void;
+}
+
 /**
  * Create a throttled version of `fn` if `setTimeout` exists in this runtime.
  * Falls back to passthrough (every call fires immediately) when timers are
- * unavailable. Documents the trade-off: without throttle the webview gets
- * un-throttled updates at full yt-dlp output rate.
+ * unavailable. Returns a handle with `call` (the throttled function) and
+ * `cancel` (kills any pending trailing timer to prevent stale writes after
+ * terminal state transitions).
  *
  * Uses a manual timestamp check instead of the SDK `throttle` utility because
  * the SDK's generic constraint (`(...args: unknown[]) => void`) does not
@@ -168,13 +180,13 @@ const AUDIO_EXTRACTION_FORMATS = new Set(['mp3', 'm4a']);
 function safeThrottle<A extends unknown[]>(
     fn: (...args: A) => void,
     ms: number,
-): (...args: A) => void {
+): ThrottleHandle<A> {
     if (typeof setTimeout !== 'function') {
-        return fn;
+        return { call: fn, cancel: () => { /* no-op */ } };
     }
     let last = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    return (...args: A) => {
+    const call = (...args: A): void => {
         const now = Date.now();
         const remaining = ms - (now - last);
         clearTimeout(timer);
@@ -189,6 +201,11 @@ function safeThrottle<A extends unknown[]>(
             }, remaining);
         }
     };
+    const cancel = (): void => {
+        clearTimeout(timer);
+        timer = undefined;
+    };
+    return { call, cancel };
 }
 
 // ── Public API ────────────────────────────────────────────────────────
@@ -692,8 +709,9 @@ async function runOne(entry: QueueEntry): Promise<void> {
     let finalFilePath: string | null = null;
     let accumulatedStderr = '';
 
-    // Throttled progress broadcaster
-    const broadcastProgress = safeThrottle(
+    // Throttled progress broadcaster — returns a handle with cancel() to
+    // prevent stale trailing callbacks after terminal state transitions.
+    const progressThrottle = safeThrottle(
         (percent: number, speed: string | null, eta: string | null, attempt: number, maxAttempts: number) => {
             state.updateQueueEntry(entry.id, {
                 progress: percent,
@@ -714,6 +732,7 @@ async function runOne(entry: QueueEntry): Promise<void> {
         },
         QUEUE_UPDATE_THROTTLE_MS,
     );
+    const broadcastProgress = progressThrottle.call;
 
     // Track current attempt for onData context
     let currentAttempt = 1;
@@ -827,6 +846,21 @@ async function runOne(entry: QueueEntry): Promise<void> {
     try {
         result = await shellWithRetry(executor, shellOpts, retryOpts);
     } catch (err) {
+        // Cancel pending throttled callbacks before writing terminal state
+        progressThrottle.cancel();
+
+        // Cancel-race check: user intent wins even in exception path
+        if (active?.abortRequested) {
+            state.updateQueueEntry(entry.id, { status: 'cancelled' });
+            state.broadcastToWebPanels({
+                v: 1,
+                type: 'download-status',
+                id: entry.id,
+                status: 'cancelled',
+            });
+            return;
+        }
+
         // Unexpected error (not a shell exit code failure)
         const msg = err instanceof Error ? err.message : String(err);
         state.updateQueueEntry(entry.id, {
@@ -845,6 +879,10 @@ async function runOne(entry: QueueEntry): Promise<void> {
 
     // Accumulate stderr from result (shell-with-retry accumulates across attempts)
     accumulatedStderr += result.stderr;
+
+    // Cancel pending throttled callbacks before any terminal state write —
+    // prevents stale progress from overwriting terminal state fields.
+    progressThrottle.cancel();
 
     // ── Cancel race check ─────────────────────────────────────────────
     // AFTER executor resolves, re-check abort flag. User intent wins
@@ -886,12 +924,50 @@ async function runOne(entry: QueueEntry): Promise<void> {
             }
         }
 
-        // Compute file URL using pathToUrl (no hand-concatenation of file://)
-        const fileUrl = finalFilePath ? pathToUrl(finalFilePath) : '';
-        const ext = finalFilePath ? (fileExtension(finalFilePath) ?? '') : '';
+        // Guard: do NOT create a LibraryEntry or mark complete without a
+        // concrete file path. Exit-0 without a path happens when the file
+        // was already in --download-archive ("has already been downloaded").
+        // Treat as a handled skip — mark complete but do not add to library.
+        if (!finalFilePath) {
+            const isArchiveSkip = result.stdout.includes('has already been downloaded') ||
+                result.stdout.includes('has already been recorded');
 
-        // Emit final progress tick (100%) — ensures the UI shows completion
-        // even if the throttled broadcaster dropped the last update
+            console.warn(
+                `[yt-dlp] exit 0 but no file path found for ${entry.id}` +
+                (isArchiveSkip ? ' (archive skip)' : ''),
+            );
+
+            // Emit final progress synchronously
+            state.broadcastToWebPanels({
+                v: 1,
+                type: 'download-progress',
+                id: entry.id,
+                percent: 100,
+                attempt: currentAttempt,
+                maxAttempts: currentMaxAttempts,
+            });
+
+            state.updateQueueEntry(entry.id, {
+                status: 'complete',
+                progress: 100,
+            });
+
+            state.broadcastToWebPanels({
+                v: 1,
+                type: 'download-status',
+                id: entry.id,
+                status: 'complete',
+            });
+
+            return;
+        }
+
+        // Compute file URL using pathToUrl (no hand-concatenation of file://)
+        const fileUrl = pathToUrl(finalFilePath);
+        const ext = fileExtension(finalFilePath) ?? '';
+
+        // Emit final progress tick (100%) synchronously — ensures the UI
+        // shows completion (throttle is already cancelled above).
         state.broadcastToWebPanels({
             v: 1,
             type: 'download-progress',
@@ -903,13 +979,11 @@ async function runOne(entry: QueueEntry): Promise<void> {
 
         // Get file size via getFileInfo if available
         let fileSize = 0;
-        if (fileUrl) {
-            try {
-                const info = await localCtx.fileOps.getFileInfo(fileUrl);
-                fileSize = info.size ?? 0;
-            } catch {
-                // getFileInfo may fail for various reasons — use 0
-            }
+        try {
+            const info = await localCtx.fileOps.getFileInfo(fileUrl);
+            fileSize = info.size ?? 0;
+        } catch {
+            // getFileInfo may fail for various reasons — use 0
         }
 
         // Build LibraryEntry — reuse queue entry ID as library ID (invariant)
@@ -917,7 +991,7 @@ async function runOne(entry: QueueEntry): Promise<void> {
             id: entry.id,
             sourceUrl: entry.url,
             fileUrl,
-            filePath: finalFilePath ?? '',
+            filePath: finalFilePath,
             title: entry.title ?? entry.url,
             duration: undefined,
             fileExt: ext,
@@ -944,8 +1018,8 @@ async function runOne(entry: QueueEntry): Promise<void> {
             type: 'download-status',
             id: entry.id,
             status: 'complete',
-            finalFilePath: finalFilePath ?? undefined,
-            finalFileUrl: fileUrl || undefined,
+            finalFilePath,
+            finalFileUrl: fileUrl,
         });
 
         return;
