@@ -199,6 +199,19 @@ const expectedHome = process.env.HOME ?? null;
         assert.equal(called, false, 'createDirectory should not be called for root');
     });
 
+    await testAsync('ensureOutputDir normalizes all-slashes to root no-op', async () => {
+        let called = false;
+        const spyCtx: any = {
+            fileOps: {
+                createDirectory: async () => { called = true; return 'file:///'; },
+            },
+        };
+
+        const result = await ensureOutputDir(spyCtx, '///');
+        assert.equal(result, '/');
+        assert.equal(called, false, 'createDirectory should not be called for all-slash input');
+    });
+
     await testAsync('ensureOutputDir rejects relative path', async () => {
         const spyCtx: any = {
             fileOps: { createDirectory: async () => 'file:///x' },

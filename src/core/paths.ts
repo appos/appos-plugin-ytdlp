@@ -173,8 +173,8 @@ export async function ensureOutputDir(
         throw new Error(`[yt-dlp] ensureOutputDir: ${validation.reason}`);
     }
 
-    // Normalize: strip trailing slashes (except bare root "/")
-    const resolved = validation.resolved === '/'
+    // Normalize: collapse all-slash inputs to "/" and strip trailing slashes
+    const resolved = /^\/+$/.test(validation.resolved)
         ? '/'
         : validation.resolved.replace(/\/+$/, '');
 

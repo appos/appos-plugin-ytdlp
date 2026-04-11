@@ -479,6 +479,39 @@ function makeQueueFields(url: string): any {
         assert.equal(await isFirstRun(), false);
     });
 
+    // ── Test: re-init clears runtime-only state ─────────────────────
+
+    await testAsync('re-init clears stale panels, subscribers, and dependency statuses', async () => {
+        const ctx1 = createMockCtx();
+        await initState(ctx1);
+
+        // Set up runtime state in first init cycle
+        registerPanelForBroadcast('stale-panel');
+        setDependencyStatuses([{ name: 'yt-dlp', satisfied: true } as any]);
+        let subscriberCalled = false;
+        subscribe(() => { subscriberCalled = true; });
+
+        // Re-init with a new context
+        const ctx2 = createMockCtx();
+        await initState(ctx2);
+
+        // Stale dependency statuses should be cleared
+        assert.equal(getDependencyStatuses().length, 0, 'dependency statuses cleared on re-init');
+
+        // Stale subscriber should NOT fire on new mutations
+        subscriberCalled = false;
+        enqueue(makeQueueFields('https://re-init-test.com'));
+        assert.equal(subscriberCalled, false, 'stale subscriber not called after re-init');
+
+        // Stale panel should NOT receive broadcasts
+        const broadcasts: string[] = [];
+        ctx2.ui.postToWebPanel = (panelId: string, _msg: unknown) => {
+            broadcasts.push(panelId);
+        };
+        broadcastToWebPanels({ v: 1, type: 'state-update' } as any);
+        assert.ok(!broadcasts.includes('stale-panel'), 'stale panel not in broadcast set after re-init');
+    });
+
     // ── Summary ────────────────────────────────────────────────────
 
     // Wait for any pending debounce timers

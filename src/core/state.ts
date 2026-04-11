@@ -122,6 +122,12 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
 
     ctx = pluginCtx;
 
+    // Reset runtime-only state from any previous init cycle so stale
+    // panels, subscribers, and dependency data do not leak across.
+    dependencyStatuses = [];
+    panelIds.clear();
+    subscribers.clear();
+
     // Load all shards in parallel
     const [rawQueue, rawLibrary, rawHistory] = await Promise.all([
         ctx.cache.get(SHARD_QUEUE),
