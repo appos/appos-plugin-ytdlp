@@ -86,7 +86,7 @@ The plugin queries status via `ctx.lifecycle.getDependencyStatus()`.
 - Small functions, no magic, explicit comments on non-obvious choices
 - TODO comments mark spec decisions needing implementation detail
 - In WebView code under strict CSP: never use `element.style.*`; always define CSS classes
-- Dynamic sizing uses CSS classes defined in external stylesheets, not inline `style=` attributes or runtime `<style>` elements
+- Dynamic sizing uses CSS custom properties (`style.setProperty('--var', val)`) referenced by external stylesheet rules, not inline `style=` attributes or runtime `<style>` elements
 - Boolean properties derivable from another field are computed at runtime from a single source of truth
 - File URLs use per-segment `encodeURIComponent`, not `encodeURI`
 

@@ -395,11 +395,18 @@ body {
 }
 
 /* ── Virtualization spacers ───────────────────────────────────── */
-/* Spacer block-size is set via CSS rules in a dynamic <style>
-   element managed by app.js. .yt-list-spacer--top and --bottom
-   get their block-size from those runtime rules. This avoids
-   inline style= attributes (CSP-safe). */
+/* Spacer heights are driven by CSS custom properties set on the
+   library container by app.js. This avoids both runtime <style>
+   injection and inline style= attributes (CSP-compliant). */
 
 .yt-list-spacer {
     flex-shrink: 0;
+}
+
+.yt-list-spacer--top {
+    block-size: var(--yt-spacer-top, 0px);
+}
+
+.yt-list-spacer--bottom {
+    block-size: var(--yt-spacer-bottom, 0px);
 }

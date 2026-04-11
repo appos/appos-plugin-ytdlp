@@ -8,8 +8,8 @@
  * Virtualization scope (v1):
  *   - List mode: windowed render when filtered list > 200 items.
  *     Uses fixed row height (49px) with 10-row buffer above/below.
- *     Spacer heights written as CSS rules in a dynamic <style> element
- *     (CSP-safe -- <style> blocks are not inline style= attributes).
+ *     Spacer heights driven by CSS custom properties on the container,
+ *     referenced by rules in the external stylesheet (CSP-compliant).
  *   - Grid mode: relies on CSS `content-visibility: auto` on cards.
  *     No explicit window math because grid cards have variable heights
  *     (long titles wrap). If grid exceeds 500 items in practice,
@@ -527,9 +527,15 @@ function createListRow(item) {
 
 // ── Render ────────────────────────────────────────────────────────
 
-// List rendering uses keyed diffing with CSS content-visibility: auto
-// for soft virtualization (external stylesheet only — no dynamic <style>
-// injection). True windowed virtualization deferred to v1.1 if needed.
+/** Track scroll listener for virtualization teardown. */
+let scrollCleanup = null;
+
+/** Threshold for windowed list virtualization (item count). */
+const VIRTUAL_THRESHOLD = 200;
+/** Buffer rows above/below the visible viewport window. */
+const VIRTUAL_BUFFER = 10;
+/** Must match .yt-lib-row { block-size } in styles.css (49px). */
+const LIST_ROW_HEIGHT = 49;
 
 /**
  * Main render function -- updates the library container.
@@ -550,6 +556,12 @@ function closeOpenMenus() {
 function render() {
     // Close open context menus to tear down their document-level listeners
     closeOpenMenus();
+
+    // Clean up previous virtualization scroll listener
+    if (scrollCleanup) {
+        scrollCleanup();
+        scrollCleanup = null;
+    }
 
     const filtered = getFilteredItems();
 
@@ -615,19 +627,102 @@ function renderGrid(filtered) {
 function renderListMode(filtered) {
     container.className = 'yt-library-container yt-library-container--list';
 
-    // Keyed render with CSS content-visibility: auto for soft
-    // virtualization. The browser skips layout/paint for off-screen
-    // rows, keeping large lists performant without dynamic <style>
-    // injection (which would violate the external-CSS-only CSP rule).
+    if (filtered.length > VIRTUAL_THRESHOLD) {
+        renderVirtualList(filtered);
+        return;
+    }
+
+    // Non-windowed keyed render for small lists. Rows use CSS
+    // content-visibility: auto for soft virtualization.
     renderList(container, filtered, {
         getKey: (item) => item.id,
         render: (item, _existing) => createListRow(item),
     });
 }
 
-// Windowed virtualization removed — replaced by keyed render with
-// CSS content-visibility: auto (external stylesheet) for CSP compliance.
-// True windowing can be re-introduced in v1.1 if >200 item lists need it.
+/**
+ * Windowed list render for large datasets (> 200 items).
+ *
+ * Uses fixed row height with spacer divs above/below the visible window.
+ * Buffer: VIRTUAL_BUFFER rows above and below the viewport. Spacer
+ * heights are driven by CSS custom properties on the container element,
+ * referenced by rules in the external stylesheet (CSP-compliant -- no
+ * dynamic <style> injection or inline style= attributes).
+ *
+ * @param {Array<object>} filtered
+ */
+function renderVirtualList(filtered) {
+    /**
+     * Render the visible window based on current scroll position.
+     */
+    function renderWindow() {
+        closeOpenMenus();
+        const scrollTop = container.scrollTop;
+        const viewportHeight = container.clientHeight;
+
+        const maxIdx = Math.max(0, filtered.length - 1);
+        const firstVisible = Math.min(Math.floor(scrollTop / LIST_ROW_HEIGHT), maxIdx);
+        const lastVisible = Math.min(
+            Math.ceil((scrollTop + viewportHeight) / LIST_ROW_HEIGHT),
+            filtered.length,
+        );
+
+        const startIdx = Math.max(0, firstVisible - VIRTUAL_BUFFER);
+        const endIdx = Math.min(filtered.length, lastVisible + VIRTUAL_BUFFER);
+
+        // Compute spacer heights
+        const topHeight = startIdx * LIST_ROW_HEIGHT;
+        const bottomHeight = Math.max(0, (filtered.length - endIdx) * LIST_ROW_HEIGHT);
+
+        // Set spacer sizes via CSS custom properties on the container.
+        // The external stylesheet references --yt-spacer-top/--yt-spacer-bottom
+        // on .yt-list-spacer--top/--bottom (no <style> injection needed).
+        container.style.setProperty('--yt-spacer-top', topHeight + 'px');
+        container.style.setProperty('--yt-spacer-bottom', bottomHeight + 'px');
+
+        // Clear and rebuild
+        while (container.firstChild) container.firstChild.remove();
+
+        // Top spacer
+        if (topHeight > 0) {
+            const topSpacer = document.createElement('div');
+            topSpacer.className = 'yt-list-spacer yt-list-spacer--top';
+            container.appendChild(topSpacer);
+        }
+
+        // Visible rows
+        const fragment = document.createDocumentFragment();
+        for (let i = startIdx; i < endIdx; i++) {
+            fragment.appendChild(createListRow(filtered[i]));
+        }
+        container.appendChild(fragment);
+
+        // Bottom spacer
+        if (bottomHeight > 0) {
+            const bottomSpacer = document.createElement('div');
+            bottomSpacer.className = 'yt-list-spacer yt-list-spacer--bottom';
+            container.appendChild(bottomSpacer);
+        }
+    }
+
+    renderWindow();
+
+    // Throttled scroll handler via rAF
+    let rafId = 0;
+    const onScroll = () => {
+        cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(renderWindow);
+    };
+
+    container.addEventListener('scroll', onScroll, { passive: true });
+    scrollCleanup = () => {
+        container.removeEventListener('scroll', onScroll);
+        cancelAnimationFrame(rafId);
+        // Clear custom properties when exiting windowed mode
+        container.style.removeProperty('--yt-spacer-top');
+        container.style.removeProperty('--yt-spacer-bottom');
+    };
+}
 
 // ── View toggle ───────────────────────────────────────────────────
 
