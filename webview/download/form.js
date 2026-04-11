@@ -224,8 +224,11 @@ bridge.onMessage((data) => {
             }
             break;
         case 'enqueue-ack':
-            // Explicit ack from plugin — primary submit guard release signal.
-            clearSubmitGuard();
+            // Explicit ack from plugin — only clear guard if requestId matches
+            // this instance's active request (multi-instance safe).
+            if (data.requestId && data.requestId === activeRequestId) {
+                clearSubmitGuard();
+            }
             break;
         case 'probe-result':
             handleProbeResult(data);
@@ -459,14 +462,25 @@ templateInput.addEventListener('input', debouncedCliPreview);
 argsInput.addEventListener('input', debouncedCliPreview);
 
 // Enqueue button — guarded against double-submit.
-// The plugin sends an explicit `enqueue-ack` message on completion (success
-// or failure), which is the primary signal to clear the guard. The fallback
-// timeout is a dead-man switch for lost messages.
+// Each submit generates a unique requestId. The plugin echoes it in `enqueue-ack`
+// so the webview only clears the guard for its own request (multi-instance safe).
+// The fallback timeout is a dead-man switch for lost messages.
 let isSubmitting = false;
+
+/** @type {string} */
+let activeRequestId = '';
+
+/** Simple monotonic request ID generator (unique per panel instance). */
+let requestSeq = 0;
+function nextRequestId() {
+    return 'req-' + (++requestSeq) + '-' + Date.now();
+}
 
 enqueueBtn.addEventListener('click', () => {
     const url = urlInput.value.trim();
     if (!url || isSubmitting) return;
+
+    const reqId = nextRequestId();
 
     // Playlist mode: currentPlaylistEntries !== null means URL was classified as playlist
     if (currentPlaylistEntries !== null) {
@@ -487,9 +501,11 @@ enqueueBtn.addEventListener('click', () => {
         if (selected.length === 0) return;
 
         isSubmitting = true;
+        activeRequestId = reqId;
         enqueueBtn.disabled = true;
 
         bridge.send(msg('queue-playlist', {
+            requestId: reqId,
             playlistUrl: currentPlaylistUrl,
             selectedEntries: selected,
             format: formatSelect.value,
@@ -502,9 +518,11 @@ enqueueBtn.addEventListener('click', () => {
         }));
     } else {
         isSubmitting = true;
+        activeRequestId = reqId;
         enqueueBtn.disabled = true;
 
         bridge.send(msg('queue-download', {
+            requestId: reqId,
             url,
             format: formatSelect.value,
             quality: qualitySelect.value,
@@ -514,9 +532,7 @@ enqueueBtn.addEventListener('click', () => {
         }));
     }
 
-    // Re-enabled by clearSubmitGuard() on queue-update or state-update,
-    // which the plugin broadcasts after enqueue. Fallback timeout ensures
-    // recovery if the broadcast is lost or the enqueue throws server-side.
+    // Fallback timeout: dead-man switch if enqueue-ack is lost.
     submitGuardTimeout = window.setTimeout(clearSubmitGuard, 5000);
 });
 
@@ -528,6 +544,7 @@ function clearSubmitGuard() {
     clearTimeout(submitGuardTimeout);
     submitGuardTimeout = 0;
     isSubmitting = false;
+    activeRequestId = '';
     updateSubmitState();
 }
 

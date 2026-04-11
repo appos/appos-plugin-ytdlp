@@ -134,6 +134,8 @@ interface CliPreviewMessage extends MessageEnvelope {
 /** Enqueue acknowledgement — confirms success or failure of a queue-download/queue-playlist request. */
 interface EnqueueAckMessage extends MessageEnvelope {
     type: 'enqueue-ack';
+    /** Echoed from the originating request to correlate ack with sender. */
+    requestId: string;
     ok: boolean;
     /** Number of entries successfully enqueued (0 on failure). */
     count: number;
@@ -170,6 +172,8 @@ interface ProbeUrlMessage extends MessageEnvelope {
 
 interface QueueDownloadMessage extends MessageEnvelope {
     type: 'queue-download';
+    /** Caller-generated ID echoed in enqueue-ack for correlation. */
+    requestId: string;
     url: string;
     format: string;
     quality: string;
@@ -180,12 +184,17 @@ interface QueueDownloadMessage extends MessageEnvelope {
 
 interface QueuePlaylistMessage extends MessageEnvelope {
     type: 'queue-playlist';
+    /** Caller-generated ID echoed in enqueue-ack for correlation. */
+    requestId: string;
     playlistUrl: string;
     selectedEntries: { id: string; url: string; title: string }[];
     format: string;
     quality: string;
     groupTag: string;
     groupLabel: string;
+    advancedArgs?: string[];
+    proxyUrl?: string;
+    filenameTemplate?: string;
 }
 
 interface CancelDownloadMessage extends MessageEnvelope {

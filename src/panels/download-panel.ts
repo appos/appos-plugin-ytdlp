@@ -134,6 +134,7 @@ export async function registerDownloadPanel(
 
         'queue-download': async (msg) => {
             const m = msg as PanelInboundMessage & {
+                requestId: string;
                 url: string;
                 format: string;
                 quality: string;
@@ -142,6 +143,7 @@ export async function registerDownloadPanel(
                 filenameTemplate?: string;
             };
 
+            const reqId = m.requestId;
             const settings = state.getSettingsSnapshot();
             const template = m.filenameTemplate || settings.filenameTemplate || '%(title)s.%(ext)s';
 
@@ -154,6 +156,7 @@ export async function registerDownloadPanel(
                 ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                     v: 1,
                     type: 'enqueue-ack',
+                    requestId: reqId,
                     ok: false,
                     count: 0,
                     error: validation.error,
@@ -177,6 +180,7 @@ export async function registerDownloadPanel(
             ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                 v: 1,
                 type: 'enqueue-ack',
+                requestId: reqId,
                 ok: ids.length > 0,
                 count: ids.length,
                 ...(ids.length === 0 ? { error: 'No items could be enqueued' } : {}),
@@ -185,6 +189,7 @@ export async function registerDownloadPanel(
 
         'queue-playlist': async (msg) => {
             const m = msg as PanelInboundMessage & {
+                requestId: string;
                 playlistUrl: string;
                 selectedEntries: { id: string; url: string; title: string }[];
                 format: string;
@@ -196,6 +201,7 @@ export async function registerDownloadPanel(
                 filenameTemplate?: string;
             };
 
+            const reqId = m.requestId;
             const settings = state.getSettingsSnapshot();
             const template = m.filenameTemplate || settings.filenameTemplate || '%(title)s.%(ext)s';
 
@@ -209,6 +215,7 @@ export async function registerDownloadPanel(
                 ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                     v: 1,
                     type: 'enqueue-ack',
+                    requestId: reqId,
                     ok: false,
                     count: 0,
                     error: validation.error,
@@ -235,6 +242,7 @@ export async function registerDownloadPanel(
             ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                 v: 1,
                 type: 'enqueue-ack',
+                requestId: reqId,
                 ok: ids.length > 0,
                 count: ids.length,
                 ...(ids.length === 0 ? { error: 'No items could be enqueued' } : {}),
@@ -343,6 +351,7 @@ export async function registerDownloadPanel(
                     ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                         v: 1,
                         type: 'enqueue-ack',
+                        requestId: (parsed as any).requestId ?? '',
                         ok: false,
                         count: 0,
                         error: 'Internal error during enqueue',
