@@ -6,19 +6,23 @@
  * favorites-only filtering.
  *
  * Virtualization scope (v1):
- *   Both grid and list modes use CSS `content-visibility: auto` on
- *   items as a soft virtualization strategy. This avoids any dynamic
- *   style writes (inline or otherwise) while providing browser-native
- *   rendering optimization for off-screen items. If either mode
- *   exceeds 500 items in practice, add dedicated windowed
- *   virtualization in v1.1.
+ *   - List mode: windowed render when filtered list > 200 items.
+ *     Uses fixed row height (49px) with 10-row buffer above/below.
+ *     Spacer heights written as CSS rules in a dynamic <style> element
+ *     (CSP-safe -- <style> blocks are not inline style= attributes).
+ *   - Grid mode: relies on CSS `content-visibility: auto` on cards.
+ *     No explicit window math because grid cards have variable heights
+ *     (long titles wrap). If grid exceeds 500 items in practice,
+ *     add dedicated grid virtualization in v1.1.
+ *   - List mode below threshold also uses content-visibility: auto.
  *
  * Thumbnails: Remote HTTPS URLs load directly via <img src>. file://
  * thumbnails may be blocked by CSP -- the UI falls back to a placeholder.
  * Host-side caching via cache.set('ytdlp:thumb:...') is a v1.1 optimization.
  *
  * CSP: All JS loaded as <script type="module"> -- no inline scripts.
- * All styling via CSS classes -- no runtime style writes of any kind.
+ * All styling via CSS classes. Virtualization spacer heights use a
+ * dynamic <style> block (CSP-safe, not inline style= attributes).
  *
  * @module webview/library/app
  */
@@ -421,6 +425,13 @@ function updateGridCard(item, existing) {
         favBtn.setAttribute('aria-label', item.favorite ? 'Remove from favorites' : 'Add to favorites');
     }
 
+    // Recreate context menu so toggle-favorite label stays current
+    const oldMenu = existing.querySelector('.yt-ctx-menu');
+    if (oldMenu) {
+        const newMenu = createContextMenu(item);
+        oldMenu.replaceWith(newMenu);
+    }
+
     // Update aria-label on card
     existing.setAttribute('aria-label', item.title || 'Library item');
 
@@ -548,6 +559,13 @@ function updateListRow(item, existing) {
         favBtn.setAttribute('aria-label', item.favorite ? 'Remove from favorites' : 'Add to favorites');
     }
 
+    // Recreate context menu so toggle-favorite label stays current
+    const oldMenu = existing.querySelector('.yt-ctx-menu');
+    if (oldMenu) {
+        const newMenu = createContextMenu(item);
+        oldMenu.replaceWith(newMenu);
+    }
+
     // Update aria-label on row
     existing.setAttribute('aria-label', item.title || 'Library item');
 
@@ -556,17 +574,45 @@ function updateListRow(item, existing) {
 
 // ── Render ────────────────────────────────────────────────────────
 
+/** Track scroll listener for virtualization teardown */
+let scrollCleanup = null;
+
+/** Threshold for windowed list virtualization. */
+const VIRTUAL_THRESHOLD = 200;
+const VIRTUAL_BUFFER = 10;
+/** Must match .yt-lib-row { block-size } in styles.css (49px). */
+const LIST_ROW_HEIGHT = 49;
+
+/**
+ * Dynamic <style> element for virtualization spacer heights.
+ * Uses a <style> block (NOT inline style= attributes) to set spacer
+ * sizes. <style> elements are permitted under standard CSP -- the
+ * restriction is on inline style= attributes on HTML elements, not
+ * on <style> blocks in <head>.
+ */
+let spacerStyleEl = null;
+
+function getSpacerStyleEl() {
+    if (!spacerStyleEl) {
+        spacerStyleEl = document.createElement('style');
+        spacerStyleEl.id = 'yt-spacer-styles';
+        document.head.appendChild(spacerStyleEl);
+    }
+    return spacerStyleEl;
+}
+
 /**
  * Main render function -- updates the library container.
  * Called on data changes (state-update, library-update) without
  * resetting scroll position to preserve the user's place.
- *
- * Both grid and list modes use `content-visibility: auto` on items
- * as a soft virtualization strategy with no dynamic style writes.
- * If either mode exceeds 500 items in practice, add dedicated
- * windowed virtualization in v1.1.
  */
 function render() {
+    // Clean up previous virtualization scroll listener
+    if (scrollCleanup) {
+        scrollCleanup();
+        scrollCleanup = null;
+    }
+
     const filtered = getFilteredItems();
 
     // Empty state
@@ -608,7 +654,9 @@ function renderGrid(filtered) {
     renderList(container, filtered, {
         getKey: (item) => item.id,
         render: (item, existing) => {
-            if (existing) {
+            // Only reuse if the existing element is a grid card (not a list row
+            // left over from a view toggle).
+            if (existing && existing.classList.contains('yt-lib-card')) {
                 return updateGridCard(item, existing);
             }
             return createGridCard(item);
@@ -617,22 +665,109 @@ function renderGrid(filtered) {
 }
 
 /**
- * Render list view using keyed renderList for in-place updates.
- * Rows use CSS `content-visibility: auto` for soft virtualization.
+ * Render list view. Uses keyed renderList for small lists; switches
+ * to windowed virtualization above VIRTUAL_THRESHOLD items.
  * @param {Array<object>} filtered
  */
 function renderListMode(filtered) {
     container.className = 'yt-library-container yt-library-container--list';
 
+    if (filtered.length > VIRTUAL_THRESHOLD) {
+        renderVirtualList(filtered);
+        return;
+    }
+
     renderList(container, filtered, {
         getKey: (item) => item.id,
         render: (item, existing) => {
-            if (existing) {
+            // Only reuse if the existing element is a list row (not a grid card
+            // left over from a view toggle).
+            if (existing && existing.classList.contains('yt-lib-row')) {
                 return updateListRow(item, existing);
             }
             return createListRow(item);
         },
     });
+}
+
+/**
+ * Windowed list render for large datasets (> 200 items).
+ *
+ * Uses fixed row height with spacer divs above/below the visible window.
+ * Buffer: 10 rows above and below the viewport. Spacer heights are
+ * written as CSS rules into a dynamic <style> element (CSP-safe).
+ *
+ * @param {Array<object>} filtered
+ */
+function renderVirtualList(filtered) {
+    const styleEl = getSpacerStyleEl();
+
+    /**
+     * Render the visible window based on current scroll position.
+     */
+    function renderWindow() {
+        const scrollTop = container.scrollTop;
+        const viewportHeight = container.clientHeight;
+
+        const maxIdx = Math.max(0, filtered.length - 1);
+        const firstVisible = Math.min(Math.floor(scrollTop / LIST_ROW_HEIGHT), maxIdx);
+        const lastVisible = Math.min(
+            Math.ceil((scrollTop + viewportHeight) / LIST_ROW_HEIGHT),
+            filtered.length,
+        );
+
+        const startIdx = Math.max(0, firstVisible - VIRTUAL_BUFFER);
+        const endIdx = Math.min(filtered.length, lastVisible + VIRTUAL_BUFFER);
+
+        // Compute spacer heights
+        const topHeight = startIdx * LIST_ROW_HEIGHT;
+        const bottomHeight = Math.max(0, (filtered.length - endIdx) * LIST_ROW_HEIGHT);
+
+        // Write spacer sizes as CSS rules in a <style> block (not inline
+        // style= attributes). <style> blocks are CSP-safe.
+        styleEl.textContent =
+            '.yt-list-spacer--top{block-size:' + topHeight + 'px}' +
+            '.yt-list-spacer--bottom{block-size:' + bottomHeight + 'px}';
+
+        // Clear and rebuild
+        while (container.firstChild) container.firstChild.remove();
+
+        // Top spacer
+        if (topHeight > 0) {
+            const topSpacer = document.createElement('div');
+            topSpacer.className = 'yt-list-spacer yt-list-spacer--top';
+            container.appendChild(topSpacer);
+        }
+
+        // Visible rows
+        const fragment = document.createDocumentFragment();
+        for (let i = startIdx; i < endIdx; i++) {
+            fragment.appendChild(createListRow(filtered[i]));
+        }
+        container.appendChild(fragment);
+
+        // Bottom spacer
+        if (bottomHeight > 0) {
+            const bottomSpacer = document.createElement('div');
+            bottomSpacer.className = 'yt-list-spacer yt-list-spacer--bottom';
+            container.appendChild(bottomSpacer);
+        }
+    }
+
+    renderWindow();
+
+    // Throttled scroll handler via rAF
+    let rafId = 0;
+    const onScroll = () => {
+        cancelAnimationFrame(rafId);
+        rafId = requestAnimationFrame(renderWindow);
+    };
+
+    container.addEventListener('scroll', onScroll, { passive: true });
+    scrollCleanup = () => {
+        container.removeEventListener('scroll', onScroll);
+        cancelAnimationFrame(rafId);
+    };
 }
 
 // ── View toggle ───────────────────────────────────────────────────
