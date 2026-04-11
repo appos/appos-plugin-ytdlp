@@ -151,6 +151,13 @@ export async function registerDownloadPanel(
             });
             if (!validation.ok) {
                 ctx.feedback.toast(validation.error, { kind: 'error' });
+                ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                    v: 1,
+                    type: 'enqueue-ack',
+                    ok: false,
+                    count: 0,
+                    error: validation.error,
+                });
                 return;
             }
 
@@ -166,6 +173,14 @@ export async function registerDownloadPanel(
             if (ids.length > 0) {
                 state.addToHistory(m.url);
             }
+
+            ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                v: 1,
+                type: 'enqueue-ack',
+                ok: ids.length > 0,
+                count: ids.length,
+                ...(ids.length === 0 ? { error: 'No items could be enqueued' } : {}),
+            });
         },
 
         'queue-playlist': async (msg) => {
@@ -191,6 +206,13 @@ export async function registerDownloadPanel(
             });
             if (!validation.ok) {
                 ctx.feedback.toast(validation.error, { kind: 'error' });
+                ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                    v: 1,
+                    type: 'enqueue-ack',
+                    ok: false,
+                    count: 0,
+                    error: validation.error,
+                });
                 return;
             }
 
@@ -209,6 +231,14 @@ export async function registerDownloadPanel(
             if (ids.length > 0) {
                 state.addToHistory(m.playlistUrl);
             }
+
+            ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                v: 1,
+                type: 'enqueue-ack',
+                ok: ids.length > 0,
+                count: ids.length,
+                ...(ids.length === 0 ? { error: 'No items could be enqueued' } : {}),
+            });
         },
 
         'request-cli-preview': async (msg) => {
@@ -310,6 +340,13 @@ export async function registerDownloadPanel(
                         'Download failed to enqueue \u2014 please try again',
                         { kind: 'error' },
                     );
+                    ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                        v: 1,
+                        type: 'enqueue-ack',
+                        ok: false,
+                        count: 0,
+                        error: 'Internal error during enqueue',
+                    });
                 }
             });
         }

@@ -131,6 +131,16 @@ interface CliPreviewMessage extends MessageEnvelope {
     error?: string;
 }
 
+/** Enqueue acknowledgement — confirms success or failure of a queue-download/queue-playlist request. */
+interface EnqueueAckMessage extends MessageEnvelope {
+    type: 'enqueue-ack';
+    ok: boolean;
+    /** Number of entries successfully enqueued (0 on failure). */
+    count: number;
+    /** Human-readable error reason when ok is false. */
+    error?: string;
+}
+
 /** All messages the plugin can send to the webview. */
 export type PanelOutboundMessage =
     | StateUpdateMessage
@@ -144,7 +154,8 @@ export type PanelOutboundMessage =
     | DownloadStatusMessage
     | DependencyStatusMessage
     | DependencyBannerMessage
-    | CliPreviewMessage;
+    | CliPreviewMessage
+    | EnqueueAckMessage;
 
 // ── Inbound (webview → plugin) ──────────────────────────────────────
 

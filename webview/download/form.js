@@ -219,11 +219,13 @@ bridge.onMessage((data) => {
             handleStateUpdate(data);
             break;
         case 'queue-update':
-            // Queue changed — if we were waiting for enqueue confirmation,
-            // a queue growth proves our request landed.
-            if (isSubmitting && data.entries && data.entries.length > submittedQueueLength) {
-                clearSubmitGuard();
+            if (Array.isArray(data.entries)) {
+                lastKnownQueueLength = data.entries.length;
             }
+            break;
+        case 'enqueue-ack':
+            // Explicit ack from plugin — primary submit guard release signal.
+            clearSubmitGuard();
             break;
         case 'probe-result':
             handleProbeResult(data);
@@ -457,10 +459,10 @@ templateInput.addEventListener('input', debouncedCliPreview);
 argsInput.addEventListener('input', debouncedCliPreview);
 
 // Enqueue button — guarded against double-submit.
-// submittedQueueLength tracks queue size at submit time so we can detect
-// queue growth as a correlated completion signal.
+// The plugin sends an explicit `enqueue-ack` message on completion (success
+// or failure), which is the primary signal to clear the guard. The fallback
+// timeout is a dead-man switch for lost messages.
 let isSubmitting = false;
-let submittedQueueLength = -1;
 
 enqueueBtn.addEventListener('click', () => {
     const url = urlInput.value.trim();
@@ -485,7 +487,6 @@ enqueueBtn.addEventListener('click', () => {
         if (selected.length === 0) return;
 
         isSubmitting = true;
-        submittedQueueLength = lastKnownQueueLength;
         enqueueBtn.disabled = true;
 
         bridge.send(msg('queue-playlist', {
@@ -501,7 +502,6 @@ enqueueBtn.addEventListener('click', () => {
         }));
     } else {
         isSubmitting = true;
-        submittedQueueLength = lastKnownQueueLength;
         enqueueBtn.disabled = true;
 
         bridge.send(msg('queue-download', {
