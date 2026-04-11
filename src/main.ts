@@ -1,185 +1,443 @@
-// STUB — activate/deactivate wiring restored; module bodies replaced by fn-2.3+
 /**
- * yt-dlp Media Downloader — AppOS Plugin Entry Point
+ * yt-dlp Media Downloader -- AppOS Plugin Entry Point
  *
  * Flagship "CLI-to-GUI" showcase plugin that turns yt-dlp into a polished,
  * non-programmer-friendly media downloader. First title in the AppOS Plugin Store.
  *
- * Architecture: Core + extension model with modular internals.
- * - core/     → State management, error parsing
- * - panels/   → WebView panel registration (download + library)
- * - services/ → Shell execution, metadata probing, playlist handling
- * - workspace/→ Workspace template (full window layout)
- * - menubar/  → MenuBar integration (badge count, background downloads)
- * - smart-folders/ → Smart folder filter registration
+ * ## Activation order
  *
- * @see plugin.json for permissions and settings
+ * The sequence is carefully ordered to avoid startup races:
+ *
+ * 1. `state.initState` -- restore persisted queue/library/history from cache
+ * 2. `initPaths` -- resolve home dir before anything resolves paths
+ * 3. `initDownloader` + `setDownloadPanelOpen(true)` -- wire the download
+ *    engine BEFORE panels register, so message handlers can safely call
+ *    downloader APIs the moment the first webview message arrives
+ * 4. `registerDownloadPanel` + `registerLibraryPanel` -- register both
+ *    webview panels and their message handlers
+ * 5. `registerWorkspace` -- register the dual-pane workspace template
+ * 6. `registerMenubar` -- register the menu bar icon + badge
+ * 7. `registerSmartFolders` -- register Videos/Audio/Favorites/Recent filters
+ * 8. Register commands (recheck-dependencies, open-download-panel, etc.)
+ * 9. Wire `onDependencyStatusChanged` BEFORE initial `getDependencyStatus`
+ *    query so we never miss an in-flight update
+ * 10. Initial dependency snapshot, broadcast to panels
+ * 11. First-run workspace auto-apply
+ * 12. Resume interrupted downloads (only if yt-dlp is available)
+ * 13. Wire `app.willQuit` for final state flush
+ * 14. Wire `settings.onChange` for live settings broadcasts
+ *
+ * ## Disposable pattern
+ *
+ * Every subscription/registration that returns a cleanup handle is
+ * normalized into `() => void | Promise<void>` and pushed onto a single
+ * `disposables[]` array. On `deactivate`, the array is drained in reverse
+ * order with per-item try/catch so one bad dispose never blocks the rest.
+ *
+ * @module main
  */
 
-import type { PluginContext } from '@appos.space/plugin-types';
+import type { PluginContext, DependencyStatus } from '@appos.space/plugin-types';
 
-import {
-    initState,
-    setDependencyStatuses,
-    isYtDlpAvailable,
-    flushPersistedState,
-} from './core/state';
+import * as state from './core/state';
 import { initPaths, validateOutputDir } from './core/paths';
 import {
     initDownloader,
     setDownloadPanelOpen,
     resumeInterruptedQueue,
+    enqueueAndProcess,
 } from './services/downloader';
+import { registerDownloadPanel } from './panels/download-panel';
+import { registerLibraryPanel } from './panels/library-panel';
 import { registerWorkspace, applyIfFirstRun } from './workspace/template';
 import { registerMenubar } from './menubar/menubar';
 import { registerSmartFolders } from './smart-folders/filters';
-import { registerDownloadPanel } from './panels/download-panel';
-import { registerLibraryPanel } from './panels/library-panel';
+import { isValidMediaUrl } from './core/security';
+import { PANELS } from './constants';
 
-// ── Module-level cleanup handles ─────────────────────────────────────
-
-/** Disposer for the dependency status subscription. */
-let unsubDependencyStatus: (() => void) | null = null;
-
-/** Panel disposers aggregated during activation, drained on deactivate. */
-const disposables: Array<() => void> = [];
+// ── Module-level disposable array ───────────────────────────────────
 
 /**
- * Plugin activation — called by AppOS when the plugin loads.
- *
- * Initializes all modules in dependency order:
- * 1. State (restore persisted data from cache)
- * 2. Panels (register webview panels) — added by fn-2.10/fn-2.12
- * 3. Workspace template (register full layout)
- * 4. MenuBar (register status item)
- * 5. Smart folders (register filter types)
+ * All cleanup handles collected during activation. Drained in reverse
+ * order on deactivate. Each entry is a function (sync or async) that
+ * tears down one subscription/registration.
  */
-(globalThis as any).activate = async function (ctx: PluginContext): Promise<void> {
-    // 1. Initialize state from cache
-    await initState(ctx);
+const disposables: Array<() => void | Promise<void>> = [];
 
-    // 2. Initialize path helpers (must precede any validateOutputDir / ensureOutputDir)
-    await initPaths(ctx);
+/**
+ * Track whether yt-dlp was available at last check, so we can detect
+ * the "just became available" transition in handleDependencyStatus.
+ */
+let wasYtDlpAvailable = false;
 
-    // 3. Initialize downloader service
-    initDownloader(ctx);
+// ── Helpers ─────────────────────────────────────────────────────────
 
-    // 4. Check output directory configuration
-    let outputDir = (ctx.settings.get('outputDir') as string | null)?.trim() || '';
+/**
+ * Check whether yt-dlp is satisfied in a dependency status array.
+ *
+ * @param statuses - Dependency status snapshot from the host.
+ * @returns `true` if the yt-dlp entry exists and is satisfied.
+ */
+function isYtDlpSatisfied(statuses: DependencyStatus[]): boolean {
+    return statuses.some((s) => s.name === 'yt-dlp' && s.satisfied === true);
+}
 
-    // Migrate from legacy key if current is empty
-    if (!outputDir) {
-        const legacyDir = (ctx.settings.get('outputDirectory') as string | null)?.trim() || '';
-        if (legacyDir) {
-            outputDir = legacyDir;
-        }
+/**
+ * Handle a dependency status update: store in state, broadcast to
+ * panels, and kick resume if yt-dlp just became available.
+ *
+ * @param ctx - Plugin context for broadcasting.
+ * @param statuses - The latest dependency status array.
+ */
+function handleDependencyStatus(
+    ctx: PluginContext,
+    statuses: DependencyStatus[],
+): void {
+    // Store the snapshot so downloader/panels can read it via state API
+    state.setDependencyStatuses(statuses);
+
+    // Broadcast to both panels (setDependencyStatuses already emits
+    // a state-update via emitStateUpdate; also send explicit messages
+    // for the degraded-state banner and fine-grained status)
+    state.broadcastToWebPanels({
+        v: 1,
+        type: 'dependency-banner',
+        statuses: [...statuses],
+    });
+    state.broadcastToWebPanels({
+        v: 1,
+        type: 'dependency-status',
+        statuses: [...statuses],
+    });
+
+    // If yt-dlp just became available (was previously unavailable),
+    // kick the resume queue so paused entries can start downloading.
+    const nowAvailable = isYtDlpSatisfied(statuses);
+    if (nowAvailable && !wasYtDlpAvailable) {
+        void resumeInterruptedQueue();
     }
+    wasYtDlpAvailable = nowAvailable;
+}
 
-    // Validate using the shared path validation — supports ~/... and absolute paths
-    const dirResult = validateOutputDir(outputDir);
-    if (dirResult.ok) {
-        // Persist the resolved absolute path so downstream code never sees raw ~
-        ctx.settings.set('outputDir', dirResult.resolved);
-    } else if (outputDir) {
-        // Had a value but it was invalid — clear and prompt
-        ctx.settings.set('outputDir', '');
-        await ctx.feedback.toast(
-            'Download directory is invalid \u2014 please set an absolute path in plugin settings.',
-            { kind: 'warning' },
-        );
-        ctx.settings.openUI();
-    } else {
-        // No value at all — prompt
-        await ctx.feedback.toast(
-            'Please set your download directory in plugin settings before downloading.',
-            { kind: 'warning' },
-        );
-        ctx.settings.openUI();
-    }
+// ── Activation ──────────────────────────────────────────────────────
 
-    // 5. Initialize dependency state BEFORE panels so the first state-update
-    // includes populated dependencyStatuses (spec: degraded banner on init).
+async function activate(ctx: PluginContext): Promise<void> {
+    // Reset transition tracker for fresh activation
+    wasYtDlpAvailable = false;
+
+    // ── Step 1: Load persisted state ────────────────────────────────
+    // Restores queue/library/history from cache. Any entries in
+    // `downloading` state are transitioned to `paused` for resume.
     try {
-        const statuses = await ctx.lifecycle.getDependencyStatus();
-        setDependencyStatuses(statuses);
-    } catch {
-        console.warn('[yt-dlp] getDependencyStatus() failed — dependency state unknown');
+        await state.initState(ctx);
+    } catch (err) {
+        console.error('[yt-dlp] initState failed:', err);
+        // State is critical -- cannot continue without it
+        throw err;
     }
 
-    // 6. Register panels and collect disposers
-    disposables.push(await registerDownloadPanel(ctx));
-    disposables.push(await registerLibraryPanel(ctx));
+    // ── Step 2: Initialize path helpers ─────────────────────────────
+    // Must run before anything that resolves outputDir, archivePath, etc.
+    try {
+        await initPaths(ctx);
+    } catch (err) {
+        console.error('[yt-dlp] initPaths failed:', err);
+        // Paths are critical for downloads
+        throw err;
+    }
 
-    // 7. Mark download panel as open (v1 has no panel-close signal)
+    // ── Step 3: Wire the downloader BEFORE panels ───────────────────
+    // Panel message handlers can safely call downloader APIs the moment
+    // a fast-loading webview sends `queue-download`.
+    initDownloader(ctx);
     setDownloadPanelOpen(true);
 
-    // 8. Register workspace template and auto-apply on first run
-    disposables.push(await registerWorkspace(ctx));
-    await applyIfFirstRun(ctx);
-
-    // 9. Register menubar item
-    disposables.push(await registerMenubar(ctx));
-
-    // 10. Register smart folder filters
-    await registerSmartFolders(ctx);
-
-    // 11. Subscribe to dependency changes for live updates.
-    // Clean up any stale subscription from a prior activation cycle.
-    if (unsubDependencyStatus) {
-        try { unsubDependencyStatus(); } catch { /* best effort */ }
-        unsubDependencyStatus = null;
-    }
+    // ── Step 3b: Validate output directory ──────────────────────────
     try {
-        const disposer = ctx.lifecycle.onDependencyStatusChanged((statuses) => {
-            setDependencyStatuses(statuses);
-            // If yt-dlp just became available and there are paused/queued entries, resume
-            if (isYtDlpAvailable()) {
-                void resumeInterruptedQueue();
+        let outputDir = (ctx.settings.get('outputDir') as string | null)?.trim() || '';
+
+        // Migrate from legacy key if current is empty
+        if (!outputDir) {
+            const legacyDir = (ctx.settings.get('outputDirectory') as string | null)?.trim() || '';
+            if (legacyDir) {
+                outputDir = legacyDir;
             }
-        });
-        // The API may return a disposer string token or function — handle both.
-        if (typeof disposer === 'function') {
-            unsubDependencyStatus = disposer;
-        } else if (typeof disposer === 'string') {
-            // Token-based unsubscription — wrap for uniform cleanup
-            unsubDependencyStatus = () => {
-                try { (ctx.lifecycle as any).offDependencyStatusChanged?.(disposer); } catch { /* best effort */ }
-            };
         }
-    } catch {
-        console.warn('[yt-dlp] onDependencyStatusChanged() not available');
+
+        const dirResult = validateOutputDir(outputDir);
+        if (dirResult.ok) {
+            ctx.settings.set('outputDir', dirResult.resolved);
+        } else if (outputDir) {
+            ctx.settings.set('outputDir', '');
+            await ctx.feedback.toast(
+                'Download directory is invalid \u2014 please set an absolute path in plugin settings.',
+                { kind: 'warning' },
+            );
+            ctx.settings.openUI();
+        } else {
+            await ctx.feedback.toast(
+                'Please set your download directory in plugin settings before downloading.',
+                { kind: 'warning' },
+            );
+            ctx.settings.openUI();
+        }
+    } catch (err) {
+        console.warn('[yt-dlp] Output directory validation failed:', err);
+        // Non-fatal -- user can configure later
     }
 
-    // 12. Resume interrupted downloads only when yt-dlp is available
-    if (isYtDlpAvailable()) {
-        await resumeInterruptedQueue();
+    // ── Step 4: Register webview panels ─────────────────────────────
+    // Each returns a disposer. Downloader is already ready.
+    try {
+        disposables.push(await registerDownloadPanel(ctx));
+    } catch (err) {
+        console.error('[yt-dlp] registerDownloadPanel failed:', err);
+        // Continue -- library panel and other modules can still function
     }
 
-    // TODO: Register keyboard shortcuts (fn-2.16)
-    // TODO: Register context menu items (fn-2.16)
-};
-
-/**
- * Plugin deactivation — called by AppOS when the plugin unloads.
- *
- * Flushes debounced state writes to ensure no queue/library/history
- * changes are lost on shutdown.
- */
-(globalThis as any).deactivate = async function (): Promise<void> {
-    // Drain panel disposers (onWebPanelMessage, state.subscribe, etc.)
-    for (const dispose of disposables) {
-        try { dispose(); } catch { /* best effort */ }
-    }
-    disposables.length = 0;
-
-    // Unsubscribe from dependency status changes to prevent stale callbacks
-    if (unsubDependencyStatus) {
-        try { unsubDependencyStatus(); } catch { /* best effort */ }
-        unsubDependencyStatus = null;
+    try {
+        disposables.push(await registerLibraryPanel(ctx));
+    } catch (err) {
+        console.error('[yt-dlp] registerLibraryPanel failed:', err);
     }
 
-    // Flush all pending debounced cache writes (queue, library, history)
-    await flushPersistedState();
+    // ── Step 5: Register workspace template ─────────────────────────
+    try {
+        disposables.push(await registerWorkspace(ctx));
+    } catch (err) {
+        console.error('[yt-dlp] registerWorkspace failed:', err);
+    }
 
-    // TODO: Cancel active downloads gracefully (fn-2.16)
-};
+    // ── Step 6: Register menubar ────────────────────────────────────
+    try {
+        disposables.push(await registerMenubar(ctx));
+    } catch (err) {
+        console.error('[yt-dlp] registerMenubar failed:', err);
+    }
+
+    // ── Step 7: Register smart folders ──────────────────────────────
+    try {
+        disposables.push(await registerSmartFolders(ctx));
+    } catch (err) {
+        console.error('[yt-dlp] registerSmartFolders failed:', err);
+    }
+
+    // ── Step 8: Register commands ───────────────────────────────────
+    // commands.register returns void (host auto-cleans on unload),
+    // but we wrap each in try/catch for resilience.
+
+    try {
+        ctx.commands.register('recheck-dependencies', {
+            title: 'Re-check Dependencies',
+            icon: 'arrow.triangle.2.circlepath',
+            handler: async () => {
+                await ctx.lifecycle.recheckDependencies();
+            },
+        });
+    } catch (err) {
+        console.warn('[yt-dlp] Failed to register recheck-dependencies command:', err);
+    }
+
+    try {
+        ctx.commands.register('open-download-panel', {
+            title: 'Open Download Panel',
+            icon: 'arrow.down.circle',
+            handler: () => {
+                // Focus or open the download panel tab in the left pane
+                try {
+                    ctx.ui.showPaneTab(PANELS.DOWNLOAD, { title: 'Downloads', pane: 'left' });
+                } catch {
+                    // Panel may not be registered yet -- best effort
+                }
+            },
+        });
+    } catch (err) {
+        console.warn('[yt-dlp] Failed to register open-download-panel command:', err);
+    }
+
+    try {
+        ctx.commands.register('open-library-panel', {
+            title: 'Open Library Panel',
+            icon: 'books.vertical',
+            handler: () => {
+                // Focus or open the library panel tab in the right pane
+                try {
+                    ctx.ui.showPaneTab(PANELS.LIBRARY, { title: 'Library', pane: 'right' });
+                } catch {
+                    // Panel may not be registered yet -- best effort
+                }
+            },
+        });
+    } catch (err) {
+        console.warn('[yt-dlp] Failed to register open-library-panel command:', err);
+    }
+
+    try {
+        ctx.commands.register('clear-completed', {
+            title: 'Clear Completed Downloads',
+            icon: 'xmark.circle',
+            handler: () => {
+                const queue = state.getQueue();
+                // Snapshot IDs first, then remove in a second pass
+                // (never iterate a live array while mutating via remove calls)
+                const idsToRemove = queue
+                    .filter((e) => e.status === 'complete' || e.status === 'failed' || e.status === 'cancelled')
+                    .map((e) => e.id);
+                for (const id of idsToRemove) {
+                    state.removeQueueEntry(id);
+                }
+            },
+        });
+    } catch (err) {
+        console.warn('[yt-dlp] Failed to register clear-completed command:', err);
+    }
+
+    try {
+        ctx.commands.register('paste-and-download', {
+            title: 'Paste & Download',
+            icon: 'doc.on.clipboard',
+            shortcut: 'cmd+shift+v',
+            handler: async () => {
+                try {
+                    const clipText = await ctx.clipboard.read();
+                    if (!clipText) {
+                        await ctx.feedback.toast('Clipboard is empty.', { kind: 'warning' });
+                        return;
+                    }
+                    const urlResult = isValidMediaUrl(clipText.trim());
+                    if (!urlResult.ok) {
+                        await ctx.feedback.toast(
+                            `Clipboard does not contain a valid media URL: ${urlResult.reason}`,
+                            { kind: 'warning' },
+                        );
+                        return;
+                    }
+                    // Enqueue directly with default settings (power-user shortcut)
+                    const settings = state.getSettingsSnapshot();
+                    const ids = await enqueueAndProcess(clipText.trim(), {
+                        format: settings.defaultFormat,
+                        quality: settings.defaultQuality,
+                        outputDir: settings.outputDir,
+                        filenameTemplate: settings.filenameTemplate || '%(title)s.%(ext)s',
+                    });
+                    if (ids.length > 0) {
+                        await ctx.feedback.toast('Download started from clipboard.', { kind: 'info' });
+                    }
+                } catch (err) {
+                    console.warn('[yt-dlp] paste-and-download failed:', err);
+                    await ctx.feedback.toast('Failed to read clipboard.', { kind: 'warning' });
+                }
+            },
+        });
+    } catch (err) {
+        console.warn('[yt-dlp] Failed to register paste-and-download command:', err);
+    }
+
+    // ── Step 9: Wire dependency status subscription ─────────────────
+    // Subscribe BEFORE querying so we catch any in-flight updates.
+    try {
+        const depDispose = ctx.lifecycle.onDependencyStatusChanged((statuses) => {
+            handleDependencyStatus(ctx, statuses);
+        });
+        // The API may return a disposer function or a string token
+        if (typeof depDispose === 'function') {
+            disposables.push(depDispose);
+        } else if (typeof depDispose === 'string') {
+            // Token-based unsubscription -- wrap for uniform cleanup
+            disposables.push(() => {
+                try {
+                    (ctx.lifecycle as any).offDependencyStatusChanged?.(depDispose);
+                } catch { /* best effort */ }
+            });
+        }
+    } catch (err) {
+        console.warn('[yt-dlp] onDependencyStatusChanged not available:', err);
+    }
+
+    // ── Step 10: Initial dependency snapshot ─────────────────────────
+    try {
+        const initialDeps = await ctx.lifecycle.getDependencyStatus();
+        handleDependencyStatus(ctx, initialDeps);
+    } catch (err) {
+        console.warn('[yt-dlp] getDependencyStatus() failed -- dependency state unknown:', err);
+    }
+
+    // ── Step 11: First-run workspace auto-apply ─────────────────────
+    try {
+        await applyIfFirstRun(ctx);
+    } catch (err) {
+        console.warn('[yt-dlp] applyIfFirstRun failed:', err);
+    }
+
+    // ── Step 12: Resume interrupted downloads ───────────────────────
+    // Only if yt-dlp is available; otherwise entries stay paused until
+    // onDependencyStatusChanged fires with yt-dlp satisfied.
+    if (state.isYtDlpAvailable()) {
+        try {
+            await resumeInterruptedQueue();
+        } catch (err) {
+            console.warn('[yt-dlp] resumeInterruptedQueue failed:', err);
+        }
+    }
+
+    // ── Step 13: Flush state on app quit ─────────────────────────────
+    // events.subscribe returns a string token (confirmed in fn-2.14).
+    try {
+        const quitToken = ctx.events.subscribe('app.willQuit', async () => {
+            await state.flushPersistedState();
+        });
+        if (typeof quitToken === 'string') {
+            disposables.push(() => { ctx.events.unsubscribe(quitToken); });
+        } else if (typeof quitToken === 'function') {
+            disposables.push(quitToken as () => void);
+        }
+    } catch (err) {
+        console.warn('[yt-dlp] Failed to subscribe to app.willQuit:', err);
+    }
+
+    // ── Step 14: Settings change listener ───────────────────────────
+    // Broadcasts settings-update to all panels when any setting changes.
+    try {
+        const settingsToken = ctx.settings.onChange((_key, _newValue, _oldValue) => {
+            state.emitSettingsUpdate();
+        });
+        if (typeof settingsToken === 'string') {
+            disposables.push(() => { ctx.settings.offChange(settingsToken); });
+        }
+    } catch (err) {
+        // SDK may not support onChange at runtime -- log once and continue.
+        // Panels will still receive settings via the initial state-update;
+        // subsequent changes require re-opening the plugin (acceptable for v1).
+        console.info('[yt-dlp] settings.onChange not available -- panels will use initial settings only');
+    }
+}
+
+// ── Deactivation ────────────────────────────────────────────────────
+
+async function deactivate(): Promise<void> {
+    // Drain all disposables in reverse order with per-item try/catch
+    // so one bad dispose never blocks the rest
+    while (disposables.length) {
+        const d = disposables.pop();
+        try {
+            await d?.();
+        } catch (err) {
+            console.error('[yt-dlp] Dispose error:', err);
+        }
+    }
+
+    // Final state flush -- ensures any pending debounced writes land
+    try {
+        await state.flushPersistedState();
+    } catch (err) {
+        console.error('[yt-dlp] Final flushPersistedState failed:', err);
+    }
+}
+
+// ── globalThis assignment ───────────────────────────────────────────
+// The plugin runtime expects activate/deactivate on globalThis, NOT as
+// named exports. The leading semicolons prevent ASI hazards when the
+// preceding statement lacks a semicolon.
+
+;(globalThis as any).activate = activate;
+;(globalThis as any).deactivate = deactivate;
