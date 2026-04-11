@@ -276,7 +276,7 @@ export async function probePlaylist(
         : [];
     const entries: PlaylistEntry[] = rawEntries.map((raw, index) => {
         const [url, unresolved] = normalizeEntryUrl(raw);
-        const id = String(raw.id ?? '');
+        const id = String(raw.id ?? raw.url ?? '');
         const entry: PlaylistEntry = {
             id,
             url,

@@ -135,9 +135,34 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
         ctx.cache.get(SHARD_HISTORY),
     ]);
 
-    queue = Array.isArray(rawQueue) ? (rawQueue as QueueEntry[]) : [];
+    const rawQueueArr = Array.isArray(rawQueue) ? (rawQueue as QueueEntry[]) : [];
     library = Array.isArray(rawLibrary) ? (rawLibrary as LibraryEntry[]) : [];
     history = Array.isArray(rawHistory) ? (rawHistory as string[]) : [];
+
+    // Migrate: drop stale queue entries that lack a valid `request` snapshot.
+    // Pre-fn-2 entries used a different schema and cannot be resumed safely.
+    const validEntries: QueueEntry[] = [];
+    let droppedCount = 0;
+    for (const entry of rawQueueArr) {
+        if (
+            entry &&
+            typeof entry === 'object' &&
+            entry.request &&
+            typeof entry.request === 'object' &&
+            typeof entry.request.format === 'string' &&
+            typeof entry.request.outputDir === 'string'
+        ) {
+            validEntries.push(entry);
+        } else {
+            droppedCount++;
+        }
+    }
+    if (droppedCount > 0) {
+        console.warn(
+            `[yt-dlp] Dropped ${droppedCount} stale queue entries missing valid request snapshot`,
+        );
+    }
+    queue = validEntries;
 
     // Transition any in-flight downloads to paused for restart recovery
     for (const entry of queue) {

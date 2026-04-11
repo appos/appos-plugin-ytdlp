@@ -18,7 +18,12 @@
 
 import type { PluginContext } from '@appos.space/plugin-types';
 
-import { initState } from './core/state';
+import {
+    initState,
+    setDependencyStatuses,
+    isYtDlpAvailable,
+    flushPersistedState,
+} from './core/state';
 import { initPaths, validateOutputDir } from './core/paths';
 import {
     initDownloader,
@@ -94,19 +99,47 @@ import { registerSmartFolders } from './smart-folders/filters';
     // 8. Register smart folder filters
     await registerSmartFolders(ctx);
 
-    // 9. Resume any downloads interrupted by a previous session
-    await resumeInterruptedQueue();
+    // 9. Initialize dependency state from host lifecycle API
+    // This populates isFfmpegAvailable() so buildYtdlpArgs picks correct paths
+    try {
+        const statuses = await ctx.lifecycle.getDependencyStatus();
+        setDependencyStatuses(statuses);
+    } catch {
+        console.warn('[yt-dlp] getDependencyStatus() failed — dependency state unknown');
+    }
+
+    // Subscribe to dependency changes for live updates
+    try {
+        ctx.lifecycle.onDependencyStatusChanged((statuses) => {
+            setDependencyStatuses(statuses);
+            // If yt-dlp just became available and there are paused/queued entries, resume
+            if (isYtDlpAvailable()) {
+                void resumeInterruptedQueue();
+            }
+        });
+    } catch {
+        console.warn('[yt-dlp] onDependencyStatusChanged() not available');
+    }
+
+    // 10. Resume interrupted downloads only when yt-dlp is available
+    if (isYtDlpAvailable()) {
+        await resumeInterruptedQueue();
+    }
 
     // TODO: Register keyboard shortcuts (fn-2.16)
     // TODO: Register context menu items (fn-2.16)
-    // TODO: Subscribe to dependency status changes (fn-2.16)
 };
 
 /**
  * Plugin deactivation — called by AppOS when the plugin unloads.
- * Clean up subscriptions, timers, and any running processes.
+ *
+ * Flushes debounced state writes to ensure no queue/library/history
+ * changes are lost on shutdown.
  */
 (globalThis as any).deactivate = async function (): Promise<void> {
-    // TODO: Cancel active downloads gracefully (fn-2.8)
-    // TODO: Unsubscribe from all event listeners (fn-2.3)
+    // Flush all pending debounced cache writes (queue, library, history)
+    await flushPersistedState();
+
+    // TODO: Cancel active downloads gracefully (fn-2.16)
+    // TODO: Unsubscribe from all event listeners (fn-2.16)
 };
