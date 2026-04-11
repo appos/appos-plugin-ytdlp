@@ -42,7 +42,10 @@ export async function registerLibraryPanel(
     // Step 2: Register for state broadcasts (Branch A -- panel-ID fan-out)
     state.registerPanelForBroadcast(PANELS.LIBRARY);
 
-    // Step 3: Message handlers -- library-side routing
+    // Step 3: Message handlers -- library-side routing.
+    // Uses typed record dispatch on PanelInboundMessage.type (not
+    // createActionRouter, which parses "prefix:arg" strings — our
+    // messages are typed discriminated unions).
     const handlers: Record<string, (msg: PanelInboundMessage) => void | Promise<void>> = {
         'request-state': () => {
             state.emitStateUpdate();

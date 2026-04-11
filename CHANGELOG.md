@@ -23,7 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Playlist service with `--flat-playlist` probing, URL normalization (handles bare extractor IDs), `PlaylistSelection` API, and canonical `groupTag`/`groupLabel` generation
 - Degraded-state banner in both WebView panels (accessible: `role="status"`, `aria-live="polite"`) that auto-hides when all required dependencies are satisfied
 - CLI preview in the download form showing the exact yt-dlp command before enqueue
-- Paste-and-download command (`Cmd+Shift+V`) that reads clipboard, validates URL, and enqueues with defaults
+- Paste-and-download command that reads clipboard, validates URL, and enqueues with defaults (keyboard shortcut deferred to v1.1)
 - `pipeShellToWebPanel` integration for direct CLI-to-WebView streaming with plugin-side `onData` progress parsing
 - Throttled queue-update broadcasts at 10 Hz and lightweight progress-only state mutations to avoid O(state size) panel traffic on high-frequency ticks
 - Keyed list rendering with DOM diffing (`webview/shared/ui-helpers.js`) for smooth queue and library updates

@@ -85,7 +85,10 @@ export async function registerDownloadPanel(
     // Step 2: Register for state broadcasts (Branch A — panel-ID fan-out)
     state.registerPanelForBroadcast(PANELS.DOWNLOAD);
 
-    // Step 3: Message handler — form-side routing
+    // Step 3: Message handler — form-side routing.
+    // Uses typed record dispatch on PanelInboundMessage.type (not
+    // createActionRouter, which is designed for string-based "prefix:arg"
+    // action routing — our messages are typed discriminated unions).
     const formHandlers: Record<string, (msg: PanelInboundMessage) => void | Promise<void>> = {
         'request-state': () => {
             state.emitStateUpdate();
