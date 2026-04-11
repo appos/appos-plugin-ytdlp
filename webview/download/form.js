@@ -443,13 +443,20 @@ proxyInput.addEventListener('input', debouncedCliPreview);
 templateInput.addEventListener('input', debouncedCliPreview);
 argsInput.addEventListener('input', debouncedCliPreview);
 
-// Enqueue button
+// Enqueue button — guarded against double-submit
+let isSubmitting = false;
+
 enqueueBtn.addEventListener('click', () => {
     const url = urlInput.value.trim();
-    if (!url) return;
+    if (!url || isSubmitting) return;
 
-    if (currentPlaylistEntries && currentPlaylistEntries.length > 0) {
-        // Gather selected entries
+    // Playlist mode: currentPlaylistEntries !== null means URL was classified as playlist
+    if (currentPlaylistEntries !== null) {
+        if (currentPlaylistEntries.length === 0) {
+            // Empty playlist — nothing to enqueue
+            return;
+        }
+
         const checks = playlistEntries.querySelectorAll('input[type="checkbox"]');
         const selected = [];
         checks.forEach((cb, idx) => {
@@ -460,6 +467,9 @@ enqueueBtn.addEventListener('click', () => {
         });
 
         if (selected.length === 0) return;
+
+        isSubmitting = true;
+        enqueueBtn.disabled = true;
 
         bridge.send(msg('queue-playlist', {
             playlistUrl: currentPlaylistUrl,
@@ -473,6 +483,9 @@ enqueueBtn.addEventListener('click', () => {
             filenameTemplate: templateInput.value.trim() || undefined,
         }));
     } else {
+        isSubmitting = true;
+        enqueueBtn.disabled = true;
+
         bridge.send(msg('queue-download', {
             url,
             format: formatSelect.value,
@@ -482,6 +495,13 @@ enqueueBtn.addEventListener('click', () => {
             filenameTemplate: templateInput.value.trim() || undefined,
         }));
     }
+
+    // Re-enable after a short delay — fire-and-forget protocol means
+    // we don't get an ack, but the queue-update broadcast arrives quickly.
+    window.setTimeout(() => {
+        isSubmitting = false;
+        updateSubmitState();
+    }, 1000);
 });
 
 // ── Initialization ──────────────────────────────────────────────────
