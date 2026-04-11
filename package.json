@@ -8,7 +8,7 @@
         "watch": "node build.mjs --watch",
         "typecheck": "tsc --noEmit",
         "test:smoke": "tsx scripts/smoke.mjs",
-        "test:units": "echo 'no unit tests yet'"
+        "test:units": "node src/core/error-parser.test.mjs && node src/core/security.test.mjs"
     },
     "devDependencies": {
         "@appos.space/plugin-types": "file:../plugin-sdk/packages/plugin-types",
