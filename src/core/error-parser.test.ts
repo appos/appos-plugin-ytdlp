@@ -1,6 +1,6 @@
 /**
  * Unit tests for the yt-dlp error parser.
- * Run via: tsx src/core/error-parser.test.mjs
+ * Run via: tsx src/core/error-parser.test.ts
  */
 
 import assert from 'node:assert/strict';

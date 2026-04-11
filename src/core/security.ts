@@ -22,6 +22,13 @@
 // `-o` in its own argv construction — that's fine because the downloader
 // controls those values.
 
+/**
+ * Denied short flags that accept attached values (e.g. `-otemplate`, `-P/tmp`).
+ * yt-dlp's CLI parser allows `-Xvalue` as equivalent to `-X value`, so we
+ * must check if a token starts with any of these short flags.
+ */
+const DENIED_SHORT_FLAGS: ReadonlyArray<string> = ['-a', '-P', '-o'];
+
 const DENIED_FLAGS: ReadonlySet<string> = new Set([
     // CVE-2023-40581 / CVE-2024-22423 / CVE-2025-54072 — arbitrary command exec
     '--exec',
@@ -83,9 +90,13 @@ export interface SanitizeArgsFail {
 /**
  * Validate user-supplied yt-dlp arguments against the deny-list.
  *
- * Checks each argument as an exact flag match AND the `--flag=value` form
- * (split at `=`). If any denied flag is present, returns `{ ok: false, rejected }`
- * with the full list of rejected flags for UI display. Otherwise returns
+ * Checks each argument against:
+ * 1. Exact flag match (e.g. `--exec`)
+ * 2. Long `--flag=value` form (split at `=`, e.g. `--exec=cmd`)
+ * 3. Short `-Xvalue` attached form (e.g. `-otemplate`, `-P/tmp`, `-aurls.txt`)
+ *
+ * If any denied flag is present, returns `{ ok: false, rejected }` with the
+ * full list of rejected flags for UI display. Otherwise returns
  * `{ ok: true, args }` with the original args passed through.
  *
  * @param userArgs - Array of user-supplied CLI arguments
@@ -95,11 +106,22 @@ export function sanitizeYtDlpArgs(userArgs: string[]): SanitizeArgsOk | Sanitize
     const rejected: string[] = [];
 
     for (const arg of userArgs) {
-        // Extract the flag portion: for `--flag=value`, take `--flag`
+        // 1. Long flags: extract `--flag` from `--flag=value`
         const flag = arg.includes('=') ? arg.split('=')[0] : arg;
 
         if (DENIED_FLAGS.has(flag)) {
             rejected.push(flag);
+            continue;
+        }
+
+        // 2. Short flags with attached values: `-otemplate` → `-o`
+        // Only check single-dash args that are longer than 2 chars (the flag itself)
+        // and don't start with `--` (long flags handled above).
+        if (arg.length > 2 && arg[0] === '-' && arg[1] !== '-') {
+            const shortFlag = arg.slice(0, 2);
+            if (DENIED_SHORT_FLAGS.includes(shortFlag)) {
+                rejected.push(shortFlag);
+            }
         }
     }
 

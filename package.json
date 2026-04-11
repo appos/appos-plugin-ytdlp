@@ -8,7 +8,7 @@
         "watch": "node build.mjs --watch",
         "typecheck": "tsc --noEmit",
         "test:smoke": "tsx scripts/smoke.mjs",
-        "test:units": "node src/core/error-parser.test.mjs && node src/core/security.test.mjs"
+        "test:units": "tsx src/core/error-parser.test.ts && tsx src/core/security.test.ts"
     },
     "devDependencies": {
         "@appos.space/plugin-types": "file:../plugin-sdk/packages/plugin-types",

@@ -1,6 +1,6 @@
 /**
  * Unit tests for the security module.
- * Run via: tsx src/core/security.test.mjs
+ * Run via: tsx src/core/security.test.ts
  */
 
 import assert from 'node:assert/strict';
@@ -61,6 +61,32 @@ test('rejects --output=template in equals form', () => {
     const result = sanitizeYtDlpArgs(['--output=%(title)s.%(ext)s']);
     assert.equal(result.ok, false);
     assert.ok(result.rejected.includes('--output'));
+});
+
+// ── sanitizeYtDlpArgs: short flags with attached values ────────────
+
+test('rejects -o with attached value (-otemplate)', () => {
+    const result = sanitizeYtDlpArgs(['-o%(title)s.%(ext)s']);
+    assert.equal(result.ok, false);
+    assert.ok(result.rejected.includes('-o'));
+});
+
+test('rejects -P with attached value (-P/tmp)', () => {
+    const result = sanitizeYtDlpArgs(['-P/tmp/downloads']);
+    assert.equal(result.ok, false);
+    assert.ok(result.rejected.includes('-P'));
+});
+
+test('rejects -a with attached value (-aurls.txt)', () => {
+    const result = sanitizeYtDlpArgs(['-aurls.txt']);
+    assert.equal(result.ok, false);
+    assert.ok(result.rejected.includes('-a'));
+});
+
+test('does not false-positive on unrelated short flags', () => {
+    // -f is not in the deny-list, even with attached value
+    const result = sanitizeYtDlpArgs(['-fbestvideo']);
+    assert.equal(result.ok, true);
 });
 
 // ── sanitizeYtDlpArgs: multiple denied flags ───────────────────────
