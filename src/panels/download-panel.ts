@@ -89,13 +89,17 @@ export async function registerDownloadPanel(
         },
 
         'probe-url': async (msg) => {
-            const m = msg as PanelInboundMessage & { url: string };
+            const m = msg as PanelInboundMessage & { probeId: string; url: string };
+            const pbId = m.probeId;
+            if (typeof pbId !== 'string' || !pbId) return;
+
             const result = await metadataService.probeUrl(ctx, m.url);
 
             if (result.kind === 'video') {
                 ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                     v: 1,
                     type: 'probe-result',
+                    probeId: pbId,
                     url: m.url,
                     metadata: result.metadata,
                     formats: result.formats,
@@ -107,6 +111,7 @@ export async function registerDownloadPanel(
                     ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                         v: 1,
                         type: 'playlist-data',
+                        probeId: pbId,
                         playlistUrl: m.url,
                         playlistTitle: plResult.result.playlistTitle,
                         entries: plResult.result.entries,
@@ -118,6 +123,7 @@ export async function registerDownloadPanel(
                     ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                         v: 1,
                         type: 'probe-error',
+                        probeId: pbId,
                         url: m.url,
                         error: plResult.error,
                     });
@@ -126,6 +132,7 @@ export async function registerDownloadPanel(
                 ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                     v: 1,
                     type: 'probe-error',
+                    probeId: pbId,
                     url: m.url,
                     error: result.error,
                 });
@@ -343,13 +350,17 @@ export async function registerDownloadPanel(
 
                 // Send fallback error payloads so the webview recovers visibly
                 if (parsed.type === 'probe-url') {
-                    const url = (parsed as any).url ?? '';
-                    ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
-                        v: 1,
-                        type: 'probe-error',
-                        url,
-                        error: { message: 'Internal error during probe', category: 'unknown' as const, raw: '', recoverable: false },
-                    });
+                    const pbId = (parsed as any).probeId;
+                    if (typeof pbId === 'string' && pbId) {
+                        const url = (parsed as any).url ?? '';
+                        ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                            v: 1,
+                            type: 'probe-error',
+                            probeId: pbId,
+                            url,
+                            error: { message: 'Internal error during probe', category: 'unknown' as const, raw: '', recoverable: false },
+                        });
+                    }
                 } else if (parsed.type === 'request-cli-preview') {
                     const pvId = (parsed as any).previewId;
                     if (typeof pvId === 'string' && pvId) {

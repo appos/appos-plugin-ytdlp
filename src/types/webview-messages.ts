@@ -68,6 +68,8 @@ interface SettingsUpdateMessage extends MessageEnvelope {
 /** Successful URL probe result. */
 interface ProbeResultMessage extends MessageEnvelope {
     type: 'probe-result';
+    /** Echoed from probe-url for correlation. */
+    probeId: string;
     url: string;
     metadata: MediaMetadata;
     formats: FormatInfo[];
@@ -76,6 +78,8 @@ interface ProbeResultMessage extends MessageEnvelope {
 /** Failed URL probe. */
 interface ProbeErrorMessage extends MessageEnvelope {
     type: 'probe-error';
+    /** Echoed from probe-url for correlation. */
+    probeId: string;
     url: string;
     error: ParsedError;
 }
@@ -83,6 +87,8 @@ interface ProbeErrorMessage extends MessageEnvelope {
 /** Playlist probe result. */
 interface PlaylistDataMessage extends MessageEnvelope {
     type: 'playlist-data';
+    /** Echoed from probe-url for correlation. */
+    probeId: string;
     playlistUrl: string;
     playlistTitle: string;
     entries: PlaylistEntry[];
@@ -169,6 +175,8 @@ interface RequestStateMessage extends MessageEnvelope {
 
 interface ProbeUrlMessage extends MessageEnvelope {
     type: 'probe-url';
+    /** Caller-generated ID echoed in probe-result/probe-error/playlist-data for correlation. */
+    probeId: string;
     url: string;
 }
 

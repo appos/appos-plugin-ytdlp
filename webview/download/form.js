@@ -196,6 +196,9 @@ function debouncedCliPreview() {
 
 // ── URL probe ───────────────────────────────────────────────────────
 
+/** Tracks the most recent probe request so stale/foreign responses are ignored. */
+let activeProbeId = '';
+
 /**
  * Update submit button enabled state based on probe lifecycle.
  */
@@ -206,8 +209,10 @@ function updateSubmitState() {
 // Clear probe-derived state immediately on every keystroke so stale
 // metadata/playlist is not actionable during the debounce window.
 // Set pending immediately (not after debounce) to close the bypass window.
+// Invalidate activeProbeId so in-flight responses are rejected.
 urlInput.addEventListener('input', () => {
     clearProbeState();
+    activeProbeId = '';
     const hasUrl = !!urlInput.value.trim();
     probeState = hasUrl ? 'pending' : 'idle';
     probeStatus.textContent = '';
@@ -218,9 +223,13 @@ urlInput.addEventListener('input', () => {
 const cleanupUrlDebounce = debouncedInput(urlInput, 500, (url) => {
     if (!url.trim()) return;
     // probeState is already 'pending' from the input handler
+    const pbId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : 'pb-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+    activeProbeId = pbId;
     probeStatus.textContent = 'Probing\u2026';
     probeStatus.className = 'yt-probe-status';
-    bridge.send(msg('probe-url', { url: url.trim() }));
+    bridge.send(msg('probe-url', { probeId: pbId, url: url.trim() }));
 });
 
 // ── Message handlers ────────────────────────────────────────────────
@@ -302,8 +311,8 @@ function handleStateUpdate(data) {
  * @param {object} data
  */
 function handleProbeResult(data) {
-    // Ignore stale response if URL has changed since probe was sent
-    if (data.url && data.url !== urlInput.value.trim()) return;
+    // Strict correlation: ignore responses with missing or non-matching probeId
+    if (!data.probeId || !activeProbeId || data.probeId !== activeProbeId) return;
 
     probeState = 'resolved';
     probeStatus.textContent = '';
@@ -335,8 +344,8 @@ function handleProbeResult(data) {
  * @param {object} data
  */
 function handleProbeError(data) {
-    // Ignore stale response if URL has changed since probe was sent
-    if (data.url && data.url !== urlInput.value.trim()) return;
+    // Strict correlation: ignore responses with missing or non-matching probeId
+    if (!data.probeId || !activeProbeId || data.probeId !== activeProbeId) return;
 
     probeState = 'resolved';
     probeStatus.textContent = data.error?.message || 'Probe failed';
@@ -349,8 +358,8 @@ function handleProbeError(data) {
  * @param {object} data
  */
 function handlePlaylistData(data) {
-    // Ignore stale response if URL has changed since probe was sent
-    if (data.playlistUrl && data.playlistUrl !== urlInput.value.trim()) return;
+    // Strict correlation: ignore responses with missing or non-matching probeId
+    if (!data.probeId || !activeProbeId || data.probeId !== activeProbeId) return;
 
     probeState = 'resolved';
     probeStatus.textContent = '';
