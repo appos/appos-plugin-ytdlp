@@ -126,9 +126,16 @@ function isTimeoutExit(exitCode: number): boolean {
     return exitCode === EXIT_SIGTERM || exitCode === EXIT_SIGKILL;
 }
 
-/** Returns true if stderr contains a "timed out" substring (host message). */
+/**
+ * Returns true if stderr contains a host-specific process timeout message.
+ *
+ * Narrowed to host ProcessRunner markers to avoid conflating network-level
+ * timeouts (e.g. "ERROR: timed out waiting for response") with the 120s
+ * host-enforced process cap. Network timeouts surface their own error
+ * category via the error-parser and should NOT trigger automatic retries here.
+ */
 function hasTimeoutMessage(stderr: string): boolean {
-    return /timed?\s*out/i.test(stderr);
+    return /process\s+timed?\s*out|execution\s+timed?\s*out|shell\s+timed?\s*out/i.test(stderr);
 }
 
 /**

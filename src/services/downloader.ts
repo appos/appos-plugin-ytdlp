@@ -108,6 +108,8 @@ import type { ShellExecutor, RetryOptions } from './shell-with-retry';
 export interface EnqueueOptions {
     format: string;
     quality: string;
+    /** Human-readable media title from probe results. Falls back to URL if absent. */
+    title?: string;
     groupTag?: string;
     /** Human-readable playlist label; persisted on QueueEntry.groupLabel for queue-view reconstruction. */
     groupLabel?: string;
@@ -346,7 +348,7 @@ export async function enqueueAndProcess(
 
         const entry: Omit<QueueEntry, 'id'> = {
             url,
-            title: undefined,
+            title: opts.title ?? undefined,
             status: 'queued',
             progress: 0,
             speed: null,
@@ -738,6 +740,7 @@ async function runOne(entry: QueueEntry): Promise<void> {
 
     // Track state for onData parsing
     let finalFilePath: string | null = null;
+    let alreadyInArchive = false;
     let accumulatedStderr = '';
 
     // Throttled progress broadcaster — returns a handle with cancel() to
@@ -807,9 +810,17 @@ async function runOne(entry: QueueEntry): Promise<void> {
         // Parse "already been downloaded" — yt-dlp emits:
         //   [download] <path> has already been downloaded
         // Extract the path so archive-skip completions have a concrete file.
+        // Also mark the archive-skip flag so the success path can avoid
+        // creating a duplicate library entry.
         const alreadyMatch = line.match(/\[download\]\s+(.+)\s+has already been downloaded/);
         if (alreadyMatch) {
             finalFilePath = alreadyMatch[1].trim();
+            alreadyInArchive = true;
+        }
+
+        // "has already been recorded in the archive" — no path available
+        if (line.includes('has already been recorded')) {
+            alreadyInArchive = true;
         }
 
         // Post-processing state transitions: [Merger], [ExtractAudio], [PostProcess]
@@ -993,44 +1004,84 @@ async function runOne(entry: QueueEntry): Promise<void> {
         }
 
         if (!finalFilePath) {
-            // Fallback: parse "already been downloaded" — yt-dlp emits:
-            //   [download] /path/to/file has already been downloaded
+            // Fallback: parse "already been downloaded" from accumulated output
             const alreadyMatch = result.stdout.match(
                 /\[download\]\s+(.+)\s+has already been downloaded/,
             );
             if (alreadyMatch) {
                 finalFilePath = alreadyMatch[1].trim();
+                alreadyInArchive = true;
             }
         }
 
-        // Guard: do NOT create a LibraryEntry without a concrete file path.
-        // Pathless exit-0 cases:
-        //   - "has already been recorded in the archive" / "has already been
-        //     downloaded" without a parseable path
-        //   - Unknown parser miss
-        // In all cases, fail with an actionable message. We do NOT attempt
-        // reconciliation against existing library entries because
-        // --download-archive is per-video (not per-format), so a match by
-        // sourceUrl could point to a different format/quality artifact.
-        if (!finalFilePath) {
-            const isArchiveRecorded =
+        // Also detect archive-recorded in accumulated output
+        if (!alreadyInArchive) {
+            alreadyInArchive =
                 result.stdout.includes('has already been recorded') ||
                 result.stdout.includes('has already been downloaded');
+        }
 
-            const errorMessage = isArchiveRecorded
-                ? 'File already in download archive — delete .ytdlp-archive in the output directory and retry to re-download'
-                : 'Download completed but file path could not be determined';
-
-            console.warn(
-                `[yt-dlp] exit 0 but no file path for ${entry.id}` +
-                (isArchiveRecorded ? ' (archive skip)' : ' (parser miss)'),
+        // ── Archive-skip handling ─────────────────────────────────────
+        // When yt-dlp reports the file is already in the download archive,
+        // do NOT create a duplicate library entry. Instead, check if the
+        // file already exists in the library by sourceUrl and mark complete
+        // with a reference to the existing entry.
+        if (alreadyInArchive) {
+            const existingLib = state.getLibrary().find(
+                (l) => l.sourceUrl === entry.url,
             );
 
+            if (existingLib) {
+                // Already in library — mark queue entry complete, link to existing
+                state.updateQueueEntry(entry.id, {
+                    status: 'complete',
+                    progress: 100,
+                    finalFilePath: existingLib.filePath,
+                    finalFileUrl: existingLib.fileUrl,
+                    libraryId: existingLib.id,
+                });
+                state.broadcastToWebPanels({
+                    v: 1,
+                    type: 'download-status',
+                    id: entry.id,
+                    status: 'complete',
+                    finalFilePath: existingLib.filePath,
+                    finalFileUrl: existingLib.fileUrl,
+                });
+                return;
+            }
+
+            // Not in library — only proceed to add if we have a valid file path
+            if (!finalFilePath) {
+                const errorMessage =
+                    'File already in download archive \u2014 delete .ytdlp-archive in the output directory and retry to re-download';
+                console.warn(
+                    `[yt-dlp] archive skip without file path for ${entry.id}`,
+                );
+                state.updateQueueEntry(entry.id, {
+                    status: 'failed',
+                    errorMessage,
+                });
+                state.broadcastToWebPanels({
+                    v: 1,
+                    type: 'download-status',
+                    id: entry.id,
+                    status: 'failed',
+                    errorMessage,
+                });
+                return;
+            }
+            // Fall through to normal library creation with the captured path
+        }
+
+        // Guard: do NOT create a LibraryEntry without a concrete file path.
+        if (!finalFilePath) {
+            const errorMessage = 'Download completed but file path could not be determined';
+            console.warn(`[yt-dlp] exit 0 but no file path for ${entry.id} (parser miss)`);
             state.updateQueueEntry(entry.id, {
                 status: 'failed',
                 errorMessage,
             });
-
             state.broadcastToWebPanels({
                 v: 1,
                 type: 'download-status',
@@ -1038,7 +1089,6 @@ async function runOne(entry: QueueEntry): Promise<void> {
                 status: 'failed',
                 errorMessage,
             });
-
             return;
         }
 
