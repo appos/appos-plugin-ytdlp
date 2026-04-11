@@ -106,6 +106,28 @@ const CANNED_BARE_ID_YOUTUBE_JSON = JSON.stringify({
     ],
 });
 
+/** Playlist with null entries (deleted/unavailable videos). */
+const CANNED_NULL_ENTRIES_JSON = JSON.stringify({
+    id: 'PLnulls',
+    title: 'Has Nulls',
+    playlist_count: 3,
+    entries: [
+        { id: 'ok1', url: 'ok1', webpage_url: 'https://www.youtube.com/watch?v=ok1', title: 'OK', ie_key: 'Youtube' },
+        null,
+        { id: 'ok2', url: 'ok2', webpage_url: 'https://www.youtube.com/watch?v=ok2', title: 'Also OK', ie_key: 'Youtube' },
+    ],
+});
+
+/** Playlist where entry.url is a full URL but webpage_url is missing. */
+const CANNED_FULL_URL_IN_URL_FIELD_JSON = JSON.stringify({
+    id: 'PLfull',
+    title: 'Full URLs',
+    playlist_count: 1,
+    entries: [
+        { id: 'vid1', url: 'https://example.com/video/vid1', title: 'Full URL entry' },
+    ],
+});
+
 /** Playlist with bare-id URLs for unknown ie_key → unresolved. */
 const CANNED_UNKNOWN_EXTRACTOR_JSON = JSON.stringify({
     id: 'PLunknown',
@@ -295,6 +317,33 @@ const CANNED_UNKNOWN_EXTRACTOR_JSON = JSON.stringify({
         assert.equal(args[endIdx + 1], '50');
     });
 
+    // 11. Null entries in playlist JSON are filtered out
+    await test('null entries in playlist JSON are filtered out', async () => {
+        const shellStub = async () => ({ exitCode: 0, stdout: CANNED_NULL_ENTRIES_JSON, stderr: '' });
+        const ctx = makeCtx(shellStub);
+        const outcome = await probePlaylist(ctx, 'https://www.youtube.com/playlist?list=PLnulls');
+
+        assert.equal(outcome.kind, 'ok');
+        if (outcome.kind === 'ok') {
+            assert.equal(outcome.result.entries.length, 2);
+            assert.equal(outcome.result.entries[0].id, 'ok1');
+            assert.equal(outcome.result.entries[1].id, 'ok2');
+        }
+    });
+
+    // 12. entry.url is a full URL (no webpage_url) → resolved without synthesis
+    await test('entry.url with full URL is used directly (not synthesized)', async () => {
+        const shellStub = async () => ({ exitCode: 0, stdout: CANNED_FULL_URL_IN_URL_FIELD_JSON, stderr: '' });
+        const ctx = makeCtx(shellStub);
+        const outcome = await probePlaylist(ctx, 'https://example.com/playlist/PLfull');
+
+        assert.equal(outcome.kind, 'ok');
+        if (outcome.kind === 'ok') {
+            assert.equal(outcome.result.entries[0].url, 'https://example.com/video/vid1');
+            assert.equal(outcome.result.entries[0].unresolved, undefined);
+        }
+    });
+
     // ── PlaylistSelection tests ─────────────────────────────────
 
     console.log('\nPlaylistSelection tests\n');
@@ -355,6 +404,22 @@ const CANNED_UNKNOWN_EXTRACTOR_JSON = JSON.stringify({
         sel.toggle('c');
         // Order should match allIds: c, b (not toggle order)
         assert.deepEqual(sel.getSelectedIds(), ['c', 'b']);
+    });
+
+    // 17. toggle ignores unknown IDs
+    await test('toggle ignores unknown IDs', async () => {
+        const sel = new PlaylistSelection(['a', 'b']);
+        sel.toggle('z'); // unknown — should be ignored
+        assert.equal(sel.getSelectedCount(), 2);
+        assert.deepEqual(sel.getSelectedIds(), ['a', 'b']);
+    });
+
+    // 18. setSelected ignores unknown IDs
+    await test('setSelected ignores unknown IDs', async () => {
+        const sel = new PlaylistSelection(['a', 'b', 'c']);
+        sel.setSelected(['a', 'z', 'c']);
+        assert.equal(sel.getSelectedCount(), 2);
+        assert.deepEqual(sel.getSelectedIds(), ['a', 'c']);
     });
 
     // Summary

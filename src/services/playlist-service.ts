@@ -92,12 +92,17 @@ function normalizeEntryUrl(entry: RawPlaylistEntry): [string, boolean] {
         return [entry.original_url, false];
     }
 
-    // Synthesize from known extractor + id
-    const id = entry.id ?? entry.url ?? '';
+    // If entry.url is already a full URL, use it directly
+    if (entry.url && looksLikeUrl(entry.url)) {
+        return [entry.url, false];
+    }
+
+    // Synthesize from known extractor + bare id (NOT entry.url which may be a full URL)
+    const bareId = entry.id ?? '';
     const ieKey = entry.ie_key ?? '';
     const builder = EXTRACTOR_URL_BUILDERS[ieKey];
-    if (builder && id) {
-        return [builder(id), false];
+    if (builder && bareId) {
+        return [builder(bareId), false];
     }
 
     // Last resort: bare url/id — flag as unresolved
@@ -261,7 +266,13 @@ export async function probePlaylist(
         : (Array.isArray(json.entries) ? json.entries.length : 0);
 
     // Step 8: Map entries with URL normalization
-    const rawEntries: RawPlaylistEntry[] = Array.isArray(json.entries) ? json.entries : [];
+    // Filter out null/non-object entries — yt-dlp can emit null placeholders
+    // for unavailable/deleted videos in playlist JSON output.
+    const rawEntries: RawPlaylistEntry[] = Array.isArray(json.entries)
+        ? (json.entries as unknown[]).filter(
+            (e): e is RawPlaylistEntry => typeof e === 'object' && e !== null,
+        )
+        : [];
     const entries: PlaylistEntry[] = rawEntries.map((raw) => {
         const [url, unresolved] = normalizeEntryUrl(raw);
         const entry: PlaylistEntry = {
@@ -305,16 +316,19 @@ export async function probePlaylist(
  */
 export class PlaylistSelection {
     private readonly _allIds: readonly string[];
+    private readonly _allIdSet: ReadonlySet<string>;
     private readonly _selected: Set<string>;
 
     /** Create a selection initialized with all entries selected. */
     constructor(allIds: readonly string[]) {
         this._allIds = allIds;
+        this._allIdSet = new Set(allIds);
         this._selected = new Set(allIds);
     }
 
-    /** Toggle an entry's selection state. */
+    /** Toggle an entry's selection state. Ignores unknown IDs. */
     toggle(id: string): void {
+        if (!this._allIdSet.has(id)) return;
         if (this._selected.has(id)) {
             this._selected.delete(id);
         } else {
@@ -334,11 +348,13 @@ export class PlaylistSelection {
         this._selected.clear();
     }
 
-    /** Replace the current selection with the given IDs. */
+    /** Replace the current selection with the given IDs. Ignores unknown IDs. */
     setSelected(ids: Iterable<string>): void {
         this._selected.clear();
         for (const id of ids) {
-            this._selected.add(id);
+            if (this._allIdSet.has(id)) {
+                this._selected.add(id);
+            }
         }
     }
 
