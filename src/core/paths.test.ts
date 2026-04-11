@@ -109,6 +109,15 @@ const expectedHome = process.env.HOME ?? null;
         });
     }
 
+    // ── expandPath: ~otheruser rejected ───────────────────────────
+
+    test('expandPath with ~otheruser throws unsupported tilde syntax', () => {
+        assert.throws(
+            () => expandPath('~otheruser/Downloads'),
+            { message: /unsupported tilde syntax/ },
+        );
+    });
+
     // ── validateOutputDir ──────────────────────────────────────────
 
     test('validateOutputDir with empty string returns ok:false', () => {
@@ -188,6 +197,32 @@ const expectedHome = process.env.HOME ?? null;
         const result = await ensureOutputDir(spyCtx, '/');
         assert.equal(result, '/');
         assert.equal(called, false, 'createDirectory should not be called for root');
+    });
+
+    await testAsync('ensureOutputDir rejects relative path', async () => {
+        const spyCtx: any = {
+            fileOps: { createDirectory: async () => 'file:///x' },
+        };
+
+        try {
+            await ensureOutputDir(spyCtx, 'relative/path');
+            assert.fail('expected ensureOutputDir to throw for relative path');
+        } catch (err: any) {
+            assert.ok(err.message.includes('absolute path'), `Expected absolute path error, got: ${err.message}`);
+        }
+    });
+
+    await testAsync('ensureOutputDir rejects empty string', async () => {
+        const spyCtx: any = {
+            fileOps: { createDirectory: async () => 'file:///x' },
+        };
+
+        try {
+            await ensureOutputDir(spyCtx, '');
+            assert.fail('expected ensureOutputDir to throw for empty string');
+        } catch (err: any) {
+            assert.ok(err.message.includes('outputDir'), `Expected outputDir error, got: ${err.message}`);
+        }
     });
 
     // ── archivePathFor ─────────────────────────────────────────────

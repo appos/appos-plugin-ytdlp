@@ -103,13 +103,21 @@ export function expandPath(pathOrUrl: string): string {
         );
     }
 
-    if (pathOrUrl.startsWith('~')) {
+    // Only expand exact `~` or `~/...` — reject `~otheruser` forms
+    if (pathOrUrl === '~' || pathOrUrl.startsWith('~/')) {
         if (homeDir === null) {
             throw new Error(
                 'home directory not available \u2014 please provide an absolute path in settings',
             );
         }
-        return pathOrUrl.replace(/^~/, homeDir);
+        return pathOrUrl === '~' ? homeDir : homeDir + pathOrUrl.slice(1);
+    }
+
+    // Reject unsupported tilde syntax like ~otheruser/...
+    if (pathOrUrl.startsWith('~')) {
+        throw new Error(
+            `unsupported tilde syntax "${pathOrUrl}" \u2014 only ~ and ~/... are supported`,
+        );
     }
 
     return pathOrUrl;
@@ -148,21 +156,27 @@ export function validateOutputDir(
 /**
  * Ensure the output directory exists, creating it if necessary.
  *
- * Expands `~`, converts to a `file://` URL, and calls
- * `ctx.fileOps.createDirectory(parentUrl, name)` idempotently.
+ * Validates via `validateOutputDir`, converts to a `file://` URL, and
+ * calls `ctx.fileOps.createDirectory(parentUrl, name)` idempotently.
  *
  * @param ctx  - Plugin context for `fileOps.createDirectory`.
  * @param dir  - Raw or absolute path string.
  * @returns The absolute POSIX path (for use in shell commands).
+ * @throws If the path is empty, relative, or contains unresolvable `~`.
  */
 export async function ensureOutputDir(
     ctx: PluginContext,
     dir: string,
 ): Promise<string> {
-    const raw = expandPath(dir);
+    const validation = validateOutputDir(dir);
+    if (!validation.ok) {
+        throw new Error(`[yt-dlp] ensureOutputDir: ${validation.reason}`);
+    }
 
     // Normalize: strip trailing slashes (except bare root "/")
-    const resolved = raw === '/' ? '/' : raw.replace(/\/+$/, '');
+    const resolved = validation.resolved === '/'
+        ? '/'
+        : validation.resolved.replace(/\/+$/, '');
 
     // Root directory always exists — nothing to create
     if (resolved === '/') {

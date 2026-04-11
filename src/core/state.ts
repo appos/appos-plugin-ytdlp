@@ -133,15 +133,23 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
     writeLibrary = () => ctx!.cache.set(SHARD_LIBRARY, library, { persist: true });
     writeHistory = () => ctx!.cache.set(SHARD_HISTORY, history, { persist: true });
 
+    // Debounced writer wrapper: catch and log rejected cache.set promises
+    // so day-to-day writes never produce unhandled rejections.
+    const safeWrite = (writer: () => Promise<true>, shard: string): void => {
+        void writer().catch((err) => {
+            console.error(`[yt-dlp] Failed to persist shard "${shard}":`, err);
+        });
+    };
+
     if (hasTimers()) {
-        persistQueue = debounce(() => { writeQueue!(); }, DEBOUNCE_MS);
-        persistLibrary = debounce(() => { writeLibrary!(); }, DEBOUNCE_MS);
-        persistHistory = debounce(() => { writeHistory!(); }, DEBOUNCE_MS);
+        persistQueue = debounce(() => { safeWrite(writeQueue!, SHARD_QUEUE); }, DEBOUNCE_MS);
+        persistLibrary = debounce(() => { safeWrite(writeLibrary!, SHARD_LIBRARY); }, DEBOUNCE_MS);
+        persistHistory = debounce(() => { safeWrite(writeHistory!, SHARD_HISTORY); }, DEBOUNCE_MS);
     } else {
         console.warn('[yt-dlp] setTimeout unavailable — using synchronous cache writes');
-        persistQueue = () => { writeQueue!(); };
-        persistLibrary = () => { writeLibrary!(); };
-        persistHistory = () => { writeHistory!(); };
+        persistQueue = () => { safeWrite(writeQueue!, SHARD_QUEUE); };
+        persistLibrary = () => { safeWrite(writeLibrary!, SHARD_LIBRARY); };
+        persistHistory = () => { safeWrite(writeHistory!, SHARD_HISTORY); };
     }
 
     // Persist the paused transitions if any occurred
