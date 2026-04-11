@@ -401,18 +401,28 @@ export async function cancelDownload(id: string): Promise<void> {
     // Queued entry — remove immediately
     const queue = state.getQueue();
     const entry = queue.find((e) => e.id === id);
-    if (entry && entry.status === 'queued') {
-        state.removeQueueEntry(id);
-    } else if (entry) {
-        state.updateQueueEntry(id, { status: 'cancelled' });
-    }
+    if (!entry) return;
 
-    state.broadcastToWebPanels({
-        v: 1,
-        type: 'download-status',
-        id,
-        status: 'cancelled',
-    });
+    // Only cancel entries that are still in-progress. Terminal states
+    // (complete, failed, cancelled) must not be corrupted by late cancel events.
+    if (entry.status === 'queued') {
+        state.removeQueueEntry(id);
+        state.broadcastToWebPanels({
+            v: 1,
+            type: 'download-status',
+            id,
+            status: 'cancelled',
+        });
+    } else if (entry.status === 'downloading' || entry.status === 'extracting' || entry.status === 'paused') {
+        state.updateQueueEntry(id, { status: 'cancelled' });
+        state.broadcastToWebPanels({
+            v: 1,
+            type: 'download-status',
+            id,
+            status: 'cancelled',
+        });
+    }
+    // Terminal states (complete, failed, cancelled) — no-op
 }
 
 /**
@@ -983,98 +993,31 @@ async function runOne(entry: QueueEntry): Promise<void> {
         }
 
         // Guard: do NOT create a LibraryEntry without a concrete file path.
-        // Two pathless cases:
-        //   1. Archive-recorded/already-downloaded — try to reconcile with
-        //      an existing library entry for this URL. If found and verified,
-        //      mark complete referencing that entry. Otherwise fail with an
-        //      actionable message.
-        //   2. Unknown parser miss — fail so downstream actions don't break.
+        // Pathless exit-0 cases:
+        //   - "has already been recorded in the archive" / "has already been
+        //     downloaded" without a parseable path
+        //   - Unknown parser miss
+        // In all cases, fail with an actionable message. We do NOT attempt
+        // reconciliation against existing library entries because
+        // --download-archive is per-video (not per-format), so a match by
+        // sourceUrl could point to a different format/quality artifact.
         if (!finalFilePath) {
             const isArchiveRecorded =
                 result.stdout.includes('has already been recorded') ||
                 result.stdout.includes('has already been downloaded');
 
-            if (isArchiveRecorded) {
-                // Try to reconcile with an existing library entry for this URL
-                const existing = state.getLibrary().find(
-                    (lib) => lib.sourceUrl === entry.url,
-                );
+            const errorMessage = isArchiveRecorded
+                ? 'File already in download archive — delete .ytdlp-archive in the output directory and retry to re-download'
+                : 'Download completed but file path could not be determined';
 
-                if (existing?.filePath) {
-                    // Verify the file still exists via getFileInfo
-                    let verified = false;
-                    try {
-                        await localCtx.fileOps.getFileInfo(existing.fileUrl);
-                        verified = true;
-                    } catch {
-                        // File no longer exists on disk
-                    }
-
-                    if (verified) {
-                        console.info(
-                            `[yt-dlp] archive skip for ${entry.id} — reconciled to existing library entry ${existing.id}`,
-                        );
-
-                        // Emit final progress tick
-                        state.broadcastToWebPanels({
-                            v: 1,
-                            type: 'download-progress',
-                            id: entry.id,
-                            percent: 100,
-                            attempt: currentAttempt,
-                            maxAttempts: currentMaxAttempts,
-                        });
-
-                        state.updateQueueEntry(entry.id, {
-                            status: 'complete',
-                            progress: 100,
-                            finalFilePath: existing.filePath,
-                            finalFileUrl: existing.fileUrl,
-                            libraryId: existing.id,
-                        });
-
-                        state.broadcastToWebPanels({
-                            v: 1,
-                            type: 'download-status',
-                            id: entry.id,
-                            status: 'complete',
-                            finalFilePath: existing.filePath,
-                            finalFileUrl: existing.fileUrl,
-                        });
-
-                        return;
-                    }
-                }
-
-                // No verified existing entry — fail with actionable message
-                console.warn(
-                    `[yt-dlp] archive skip for ${entry.id} but no verified library entry found`,
-                );
-
-                state.updateQueueEntry(entry.id, {
-                    status: 'failed',
-                    errorMessage: 'File already in archive but could not be located on disk. Delete the .ytdlp-archive file and retry.',
-                });
-
-                state.broadcastToWebPanels({
-                    v: 1,
-                    type: 'download-status',
-                    id: entry.id,
-                    status: 'failed',
-                    errorMessage: 'File already in archive but could not be located on disk. Delete the .ytdlp-archive file and retry.',
-                });
-
-                return;
-            }
-
-            // Unknown parser miss — genuine failure
             console.warn(
-                `[yt-dlp] exit 0 but no file path found for ${entry.id} — treating as failure`,
+                `[yt-dlp] exit 0 but no file path for ${entry.id}` +
+                (isArchiveRecorded ? ' (archive skip)' : ' (parser miss)'),
             );
 
             state.updateQueueEntry(entry.id, {
                 status: 'failed',
-                errorMessage: 'Download completed but file path could not be determined',
+                errorMessage,
             });
 
             state.broadcastToWebPanels({
@@ -1082,7 +1025,7 @@ async function runOne(entry: QueueEntry): Promise<void> {
                 type: 'download-status',
                 id: entry.id,
                 status: 'failed',
-                errorMessage: 'Download completed but file path could not be determined',
+                errorMessage,
             });
 
             return;
