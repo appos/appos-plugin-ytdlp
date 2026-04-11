@@ -72,15 +72,25 @@ let pendingDeleteId = null;
 let lastLibraryFingerprint = '';
 
 /**
- * Compute a lightweight fingerprint of library items.
- * Captures the fields that affect rendering: id order and favorite state.
+ * Compute a fingerprint of library items covering every field that
+ * affects filtering, sorting, or rendering. This ensures metadata
+ * changes on existing items (title edits, thumbnail updates, etc.)
+ * are never silently dropped.
+ *
  * @param {Array<object>} arr
  * @returns {string}
  */
 function libraryFingerprint(arr) {
     let fp = '' + arr.length + ':';
     for (const item of arr) {
-        fp += item.id + (item.favorite ? 'F' : '_') + ',';
+        fp += item.id
+            + (item.favorite ? 'F' : '_')
+            + (item.title || '') + '|'
+            + (item.uploader || '') + '|'
+            + (item.thumbnailUrl || '') + '|'
+            + (item.fileSize || 0) + '|'
+            + (item.duration || 0) + '|'
+            + (item.downloadedAt || '') + ',';
     }
     return fp;
 }
