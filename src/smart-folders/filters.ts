@@ -118,19 +118,19 @@ export async function registerSmartFolders(ctx: PluginContext): Promise<() => vo
         recentByUrl = nextRecent;
     }
 
-    // Subscribe first so no mutations are missed between the initial
-    // rebuild and the first evaluate call. The explicit rebuildLookups()
-    // call below captures the current snapshot; any mutation that fires
-    // after subscribe but before rebuild simply triggers an extra rebuild.
-    const unsubState = subscribe(rebuildLookups);
-
-    // Build initial lookup tables so the first evaluate calls have data.
-    rebuildLookups();
-
-    // Register all four filter types in parallel. Wrapped in try/catch
-    // so a partial failure cleans up the subscription and lookup tables
-    // instead of leaking them.
+    // All resource acquisition (subscribe, rebuild, register) is inside
+    // a single try/catch so any failure cleans up everything acquired so
+    // far — no leaked subscriptions or stale lookup tables.
+    let unsubState: (() => void) | undefined;
     try {
+        // Subscribe first so no mutations are missed between the initial
+        // rebuild and the first evaluate call.
+        unsubState = subscribe(rebuildLookups);
+
+        // Build initial lookup tables so the first evaluate calls have data.
+        rebuildLookups();
+
+        // Register all four filter types in parallel.
         await Promise.all([
             ctx.smartFolders.registerFilterType({
                 id: 'videos',
@@ -169,18 +169,21 @@ export async function registerSmartFolders(ctx: PluginContext): Promise<() => vo
             }),
         ]);
     } catch (err) {
-        // Clean up on partial registration failure so the subscription
-        // and lookup tables do not leak.
+        // Clean up on any failure (subscribe, rebuild, or registration)
+        // so the subscription and lookup tables do not leak.
         disposed = true;
-        unsubState();
+        unsubState?.();
         favoritesByUrl = new Map();
         recentByUrl = new Map();
         throw err;
     }
 
+    // Capture for the disposer — guaranteed defined here because we
+    // only reach this point after the try block succeeds.
+    const unsub = unsubState!;
     return () => {
         disposed = true;
-        unsubState();
+        unsub();
         // Clear lookup tables to release references.
         favoritesByUrl = new Map();
         recentByUrl = new Map();
