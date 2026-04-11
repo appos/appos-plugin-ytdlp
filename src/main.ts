@@ -97,24 +97,8 @@ const disposables: Array<() => void> = [];
         ctx.settings.openUI();
     }
 
-    // 5. Register panels and collect disposers
-    disposables.push(await registerDownloadPanel(ctx));
-    disposables.push(await registerLibraryPanel(ctx));
-
-    // 6. Mark download panel as open (v1 has no panel-close signal)
-    setDownloadPanelOpen(true);
-
-    // 7. Register workspace template
-    await registerWorkspaceTemplate(ctx);
-
-    // 8. Register menubar item
-    await registerMenuBar(ctx);
-
-    // 9. Register smart folder filters
-    await registerSmartFolders(ctx);
-
-    // 10. Initialize dependency state from host lifecycle API
-    // This populates isFfmpegAvailable() so buildYtdlpArgs picks correct paths
+    // 5. Initialize dependency state BEFORE panels so the first state-update
+    // includes populated dependencyStatuses (spec: degraded banner on init).
     try {
         const statuses = await ctx.lifecycle.getDependencyStatus();
         setDependencyStatuses(statuses);
@@ -122,7 +106,23 @@ const disposables: Array<() => void> = [];
         console.warn('[yt-dlp] getDependencyStatus() failed — dependency state unknown');
     }
 
-    // Subscribe to dependency changes for live updates.
+    // 6. Register panels and collect disposers
+    disposables.push(await registerDownloadPanel(ctx));
+    disposables.push(await registerLibraryPanel(ctx));
+
+    // 7. Mark download panel as open (v1 has no panel-close signal)
+    setDownloadPanelOpen(true);
+
+    // 8. Register workspace template
+    await registerWorkspaceTemplate(ctx);
+
+    // 9. Register menubar item
+    await registerMenuBar(ctx);
+
+    // 10. Register smart folder filters
+    await registerSmartFolders(ctx);
+
+    // 11. Subscribe to dependency changes for live updates.
     // Clean up any stale subscription from a prior activation cycle.
     if (unsubDependencyStatus) {
         try { unsubDependencyStatus(); } catch { /* best effort */ }
@@ -149,7 +149,7 @@ const disposables: Array<() => void> = [];
         console.warn('[yt-dlp] onDependencyStatusChanged() not available');
     }
 
-    // 11. Resume interrupted downloads only when yt-dlp is available
+    // 12. Resume interrupted downloads only when yt-dlp is available
     if (isYtDlpAvailable()) {
         await resumeInterruptedQueue();
     }

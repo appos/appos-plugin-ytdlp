@@ -133,7 +133,8 @@ export async function registerLibraryPanel(
                 try {
                     await ctx.fileOps.delete([entry.fileUrl]);
                 } catch (err) {
-                    console.error('[yt-dlp] fileOps.delete failed:', err);
+                    const errName = err instanceof Error ? err.constructor.name : 'Error';
+                    console.error('[yt-dlp] fileOps.delete failed:', errName);
                     ctx.feedback.toast('Failed to delete file — check permissions and try again.', { kind: 'error' });
                     return;
                 }

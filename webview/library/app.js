@@ -594,7 +594,21 @@ function getSpacerStyleEl() {
  * Called on data changes (state-update, library-update) without
  * resetting scroll position to preserve the user's place.
  */
+/**
+ * Close any open context menus before DOM mutations. Ensures document-level
+ * listeners attached by `<details>` toggle handlers are properly cleaned up
+ * even when the owning DOM node is about to be removed by rerender.
+ */
+function closeOpenMenus() {
+    for (const menu of container.querySelectorAll('details.yt-ctx-menu[open]')) {
+        menu.open = false;
+    }
+}
+
 function render() {
+    // Close open context menus to tear down their document-level listeners
+    closeOpenMenus();
+
     // Clean up previous virtualization scroll listener
     if (scrollCleanup) {
         scrollCleanup();
