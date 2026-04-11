@@ -194,6 +194,11 @@ async function retrySingle(
     options: ShellExecuteOptions,
     retry: RetryOptions,
 ): Promise<ShellExecuteResult> {
+    // Check abort before first attempt — consistent with progress-aware strategy
+    if (retry.isAborted?.()) {
+        return { exitCode: EXIT_CANCELLED, stdout: '', stderr: '' };
+    }
+
     retry.onAttempt?.(1, 2);
     const first = await executor(options);
 

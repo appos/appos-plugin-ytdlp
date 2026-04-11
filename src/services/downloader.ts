@@ -431,6 +431,10 @@ export async function cancelDownload(id: string): Promise<void> {
  * Resets the entry to `queued`, clears error fields (preserving `request`),
  * and triggers queue processing.
  *
+ * Refuses retry when the entry is the currently active download (abort is
+ * still in flight). The caller should wait until the abort boundary is
+ * reached and the entry transitions to a true terminal state.
+ *
  * @param id - The queue entry ID to retry.
  */
 export function retryDownload(id: string): void {
@@ -439,6 +443,11 @@ export function retryDownload(id: string): void {
     if (!entry) return;
 
     if (entry.status !== 'failed' && entry.status !== 'cancelled') return;
+
+    // Refuse retry if this is the currently active download — the abort
+    // is still in flight and runOne will overwrite state at the attempt
+    // boundary. Wait until the entry is no longer active.
+    if (active && active.id === id) return;
 
     state.updateQueueEntry(id, {
         status: 'queued',
@@ -928,8 +937,10 @@ async function runOne(entry: QueueEntry): Promise<void> {
         return;
     }
 
-    // Accumulate stderr from result (shell-with-retry accumulates across attempts)
-    accumulatedStderr += result.stderr;
+    // Use result.stderr directly for error parsing — shellWithRetry already
+    // accumulates across all retry attempts with a 1MB cap. The onData-local
+    // `accumulatedStderr` is NOT used here to avoid double-counting and
+    // unbounded memory growth on noisy retries.
 
     // Cancel pending throttled callbacks before any terminal state write —
     // prevents stale progress from overwriting terminal state fields.
@@ -1095,7 +1106,7 @@ async function runOne(entry: QueueEntry): Promise<void> {
     }
 
     // ── Error path ────────────────────────────────────────────────────
-    const parsed = parseYtDlpError(accumulatedStderr, {
+    const parsed = parseYtDlpError(result.stderr, {
         tool: 'yt-dlp',
         exitCode: result.exitCode,
     });
