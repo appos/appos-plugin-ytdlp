@@ -97,8 +97,9 @@ function normalizeEntryUrl(entry: RawPlaylistEntry): [string, boolean] {
         return [entry.url, false];
     }
 
-    // Synthesize from known extractor + bare id (NOT entry.url which may be a full URL)
-    const bareId = entry.id ?? '';
+    // Synthesize from known extractor + bare id. entry.url is safe here because
+    // the full-URL check above already returned for http(s) URLs.
+    const bareId = entry.id ?? entry.url ?? '';
     const ieKey = entry.ie_key ?? '';
     const builder = EXTRACTOR_URL_BUILDERS[ieKey];
     if (builder && bareId) {

@@ -140,6 +140,16 @@ const CANNED_DUPLICATE_IDS_JSON = JSON.stringify({
     ],
 });
 
+/** Playlist with bare ID in url field only (no id field), known extractor. */
+const CANNED_NO_ID_FIELD_KNOWN_EXTRACTOR_JSON = JSON.stringify({
+    id: 'PLnoid',
+    title: 'No ID Field',
+    playlist_count: 1,
+    entries: [
+        { url: 'abc123', ie_key: 'Youtube', title: 'ID only in url' },
+    ],
+});
+
 /** Playlist with bare-id URLs for unknown ie_key → unresolved. */
 const CANNED_UNKNOWN_EXTRACTOR_JSON = JSON.stringify({
     id: 'PLunknown',
@@ -386,11 +396,24 @@ const CANNED_UNKNOWN_EXTRACTOR_JSON = JSON.stringify({
         }
     });
 
+    // 14. Known extractor entry with bare ID only in url field (no id field)
+    await test('known extractor with bare ID in url (no id field) synthesizes URL', async () => {
+        const shellStub = async () => ({ exitCode: 0, stdout: CANNED_NO_ID_FIELD_KNOWN_EXTRACTOR_JSON, stderr: '' });
+        const ctx = makeCtx(shellStub);
+        const outcome = await probePlaylist(ctx, 'https://www.youtube.com/playlist?list=PLnoid');
+
+        assert.equal(outcome.kind, 'ok');
+        if (outcome.kind === 'ok') {
+            assert.equal(outcome.result.entries[0].url, 'https://www.youtube.com/watch?v=abc123');
+            assert.equal(outcome.result.entries[0].unresolved, undefined);
+        }
+    });
+
     // ── PlaylistSelection tests ─────────────────────────────────
 
     console.log('\nPlaylistSelection tests\n');
 
-    // 11. Constructor selects all
+    // 15. Constructor selects all
     await test('constructor selects all entries', async () => {
         const sel = new PlaylistSelection(['a', 'b', 'c']);
         assert.equal(sel.getSelectedCount(), 3);
