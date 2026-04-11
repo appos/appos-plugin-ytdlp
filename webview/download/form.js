@@ -233,9 +233,9 @@ bridge.onMessage((data) => {
             }
             break;
         case 'enqueue-ack':
-            // Explicit ack from plugin — only clear guard if requestId matches
-            // this instance's active request (multi-instance safe).
-            if (data.requestId && data.requestId === activeRequestId) {
+            // Strict correlation: only clear guard if requestId matches this
+            // instance's active request. Missing/empty IDs are rejected.
+            if (data.requestId && activeRequestId && data.requestId === activeRequestId) {
                 clearSubmitGuard();
             }
             break;
@@ -403,8 +403,8 @@ function handlePlaylistData(data) {
  * @param {object} data
  */
 function handleCliPreview(data) {
-    // Ignore stale responses from other instances or superseded requests
-    if (data.previewId && data.previewId !== activePreviewId) return;
+    // Strict correlation: ignore responses with missing, empty, or non-matching previewId
+    if (!data.previewId || !activePreviewId || data.previewId !== activePreviewId) return;
 
     if (data.error) {
         cliPreview.textContent = `Error: ${data.error}`;

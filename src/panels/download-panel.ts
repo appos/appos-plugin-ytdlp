@@ -144,6 +144,7 @@ export async function registerDownloadPanel(
             };
 
             const reqId = m.requestId;
+            if (typeof reqId !== 'string' || !reqId) return;
             const settings = state.getSettingsSnapshot();
             const template = m.filenameTemplate || settings.filenameTemplate || '%(title)s.%(ext)s';
 
@@ -202,6 +203,8 @@ export async function registerDownloadPanel(
             };
 
             const reqId = m.requestId;
+            if (typeof reqId !== 'string' || !reqId) return;
+
             const settings = state.getSettingsSnapshot();
             const template = m.filenameTemplate || settings.filenameTemplate || '%(title)s.%(ext)s';
 
@@ -261,6 +264,10 @@ export async function registerDownloadPanel(
             };
 
             const pvId = m.previewId;
+
+            // Reject requests without a valid previewId — prevents uncorrelated
+            // broadcast responses that bypass multi-instance isolation.
+            if (typeof pvId !== 'string' || !pvId) return;
 
             // Shared validation — same pipeline as enqueue handlers
             const settings = state.getSettingsSnapshot();
@@ -344,25 +351,31 @@ export async function registerDownloadPanel(
                         error: { message: 'Internal error during probe', category: 'unknown' as const, raw: '', recoverable: false },
                     });
                 } else if (parsed.type === 'request-cli-preview') {
-                    ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
-                        v: 1,
-                        type: 'cli-preview',
-                        previewId: (parsed as any).previewId ?? '',
-                        error: 'Internal error generating preview',
-                    });
+                    const pvId = (parsed as any).previewId;
+                    if (typeof pvId === 'string' && pvId) {
+                        ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                            v: 1,
+                            type: 'cli-preview',
+                            previewId: pvId,
+                            error: 'Internal error generating preview',
+                        });
+                    }
                 } else if (parsed.type === 'queue-download' || parsed.type === 'queue-playlist') {
                     ctx.feedback.toast(
                         'Download failed to enqueue \u2014 please try again',
                         { kind: 'error' },
                     );
-                    ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
-                        v: 1,
-                        type: 'enqueue-ack',
-                        requestId: (parsed as any).requestId ?? '',
-                        ok: false,
-                        count: 0,
-                        error: 'Internal error during enqueue',
-                    });
+                    const reqId = (parsed as any).requestId;
+                    if (typeof reqId === 'string' && reqId) {
+                        ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                            v: 1,
+                            type: 'enqueue-ack',
+                            requestId: reqId,
+                            ok: false,
+                            count: 0,
+                            error: 'Internal error during enqueue',
+                        });
+                    }
                 }
             });
         }
