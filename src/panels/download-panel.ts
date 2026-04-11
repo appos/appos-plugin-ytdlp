@@ -1,10 +1,13 @@
 /**
- * Download WebPanel — plugin-side registration and form-side message handlers.
+ * Download WebPanel — plugin-side registration and message handlers.
  *
  * Registers the download panel with the host, wires up the message handler
  * that validates inbound messages via `parseInbound` and routes them to
- * form-side handlers (probe, enqueue, CLI preview, dependency recheck).
- * Queue-side handlers are wired by fn-2.11.
+ * form-side handlers (probe, enqueue, CLI preview, dependency recheck)
+ * and queue-side handlers (cancel, retry, pause/resume, clear, reveal).
+ *
+ * A `state.subscribe` listener broadcasts throttled `queue-update` messages
+ * at 10 Hz so the webview queue view stays reactive during downloads.
  *
  * Returns a disposer that tears down every subscription this module creates.
  *
@@ -332,7 +335,103 @@ export async function registerDownloadPanel(
         },
     };
 
-    // Wire message handler — onWebPanelMessage returns void (no unsubscribe)
+    // Step 4: Queue-side handlers — actions on existing queue entries
+    const queueHandlers: Record<string, (msg: PanelInboundMessage) => void | Promise<void>> = {
+        'cancel-download': async (msg) => {
+            const m = msg as PanelInboundMessage & { id: string };
+            if (typeof m.id === 'string' && m.id) {
+                await downloader.cancelDownload(m.id);
+            }
+        },
+
+        'retry-download': (msg) => {
+            const m = msg as PanelInboundMessage & { id: string };
+            if (typeof m.id === 'string' && m.id) {
+                downloader.retryDownload(m.id);
+            }
+        },
+
+        'pause-queue': () => {
+            downloader.setQueuePaused(true);
+        },
+
+        'resume-queue': () => {
+            downloader.setQueuePaused(false);
+            downloader.processQueue();
+        },
+
+        'clear-completed': () => {
+            for (const entry of state.getQueue()) {
+                if (entry.status === 'complete' || entry.status === 'failed' || entry.status === 'cancelled') {
+                    state.removeQueueEntry(entry.id);
+                }
+            }
+        },
+
+        'toggle-view': () => {
+            // Ack only — the webview owns view state. Useful for telemetry.
+        },
+
+        'reveal-file': (msg) => {
+            const m = msg as PanelInboundMessage & { id: string };
+            if (typeof m.id !== 'string' || !m.id) return;
+
+            // Look up the queue entry for its final path
+            const entry = state.getQueue().find((e) => e.id === m.id);
+            const filePath = entry?.finalFilePath;
+            if (!filePath) return;
+
+            // Extract parent directory and open in the Files pane
+            const lastSlash = filePath.lastIndexOf('/');
+            const parentDir = lastSlash > 0 ? filePath.slice(0, lastSlash) : '/';
+            ctx.ui.openInPane(`file://${parentDir}`, { pane: 'right' });
+        },
+    };
+
+    // Step 5: Throttled queue-update broadcast via state.subscribe
+    // Broadcasts { v:1, type:'queue-update', entries } at 10 Hz so the
+    // webview queue view stays reactive during rapid progress ticks.
+    let throttledBroadcast: (() => void) | null = null;
+    let throttleTimer: ReturnType<typeof setTimeout> | undefined;
+
+    if (typeof setTimeout === 'function') {
+        let lastBroadcast = 0;
+        throttledBroadcast = () => {
+            const now = Date.now();
+            const remaining = 100 - (now - lastBroadcast);
+            clearTimeout(throttleTimer);
+            if (remaining <= 0) {
+                lastBroadcast = now;
+                ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                    v: 1,
+                    type: 'queue-update',
+                    entries: [...state.getQueue()],
+                });
+            } else {
+                throttleTimer = setTimeout(() => {
+                    lastBroadcast = Date.now();
+                    ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                        v: 1,
+                        type: 'queue-update',
+                        entries: [...state.getQueue()],
+                    });
+                }, remaining);
+            }
+        };
+    } else {
+        // No timers — synchronous broadcast on every state change
+        throttledBroadcast = () => {
+            ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                v: 1,
+                type: 'queue-update',
+                entries: [...state.getQueue()],
+            });
+        };
+    }
+
+    const unsubscribeQueue = state.subscribe(throttledBroadcast);
+
+    // Step 6: Wire message handler — onWebPanelMessage returns void (no unsubscribe)
     ctx.ui.onWebPanelMessage(PANELS.DOWNLOAD, (envelope) => {
         const parsed = parseInbound(envelope.data);
         if (!parsed) {
@@ -340,7 +439,7 @@ export async function registerDownloadPanel(
             return;
         }
 
-        const handler = formHandlers[parsed.type];
+        const handler = formHandlers[parsed.type] ?? queueHandlers[parsed.type];
         if (handler) {
             Promise.resolve().then(() => handler(parsed)).catch((err) => {
                 // Log redacted summary — never include raw error which may
@@ -390,12 +489,11 @@ export async function registerDownloadPanel(
                 }
             });
         }
-        // Unhandled types fall through to queue-side handlers (fn-2.11)
     });
 
-    // Return disposer — state subscriptions are the only cleanup we own
+    // Return disposer — clean up the queue-update subscription
     return () => {
-        // Panel message handlers are scoped to the panel registration
-        // lifecycle and cleaned up by the host when the panel is unregistered.
+        clearTimeout(throttleTimer);
+        unsubscribeQueue();
     };
 }
