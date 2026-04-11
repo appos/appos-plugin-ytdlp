@@ -518,8 +518,20 @@ export function buildYtdlpArgs(req: YtDlpArgRequest, opts: EnqueueOptions): stri
         const heightFilter = buildHeightFilter(quality);
 
         if (format === 'best') {
-            // Default mode — trailing /best fallback is the pre-muxed no-ffmpeg path
-            if (heightFilter) {
+            if (!ffmpegAvailable) {
+                // No ffmpeg — select pre-muxed streams only to avoid merge failure.
+                // "best" picks the highest-quality single-file stream.
+                console.warn(
+                    '[yt-dlp] ffmpeg unavailable — downgrading "best" to pre-muxed selector',
+                );
+                if (heightFilter) {
+                    args.push('-f', `best[height<=${heightFilter}]`);
+                } else {
+                    args.push('-f', 'best');
+                }
+            } else if (heightFilter) {
+                // Default mode with quality cap — merge path preferred,
+                // trailing /best fallback for pre-muxed when merge streams absent
                 args.push(
                     '-f',
                     `bestvideo[height<=${heightFilter}]+bestaudio/best[height<=${heightFilter}]/best`,
@@ -738,61 +750,81 @@ async function runOne(entry: QueueEntry): Promise<void> {
     let currentAttempt = 1;
     let currentMaxAttempts = 20;
 
-    // onData handler — processes both stdout and stderr chunks
+    // Partial-line buffers — stream chunks have arbitrary boundaries, so
+    // we must carry over incomplete lines between onData calls. Only
+    // complete lines (terminated by \n) are parsed.
+    let stdoutPartial = '';
+    let stderrPartial = '';
+
+    /** Process a single complete stdout line. */
+    const processStdoutLine = (line: string): void => {
+        const progress = parseProgress(line);
+        if (progress) {
+            broadcastProgress(
+                progress.percent,
+                progress.speed,
+                progress.eta,
+                currentAttempt,
+                currentMaxAttempts,
+            );
+        }
+
+        // Track final file path from --print after_move
+        if (line.includes('after_move:filepath:')) {
+            const idx = line.indexOf('after_move:filepath:');
+            finalFilePath = line.slice(idx + 'after_move:filepath:'.length).trim();
+        }
+
+        // Track destination path as fallback
+        const destMatch = line.match(/\[download\]\s+Destination:\s+(.+)/);
+        if (destMatch && !finalFilePath) {
+            finalFilePath = destMatch[1].trim();
+        }
+
+        // Parse "already been downloaded" — yt-dlp emits:
+        //   [download] <path> has already been downloaded
+        // Extract the path so archive-skip completions have a concrete file.
+        const alreadyMatch = line.match(/\[download\]\s+(.+)\s+has already been downloaded/);
+        if (alreadyMatch) {
+            finalFilePath = alreadyMatch[1].trim();
+        }
+
+        // Post-processing state transitions: [Merger], [ExtractAudio], [PostProcess]
+        if (
+            line.includes('[Merger]') ||
+            line.includes('[ExtractAudio]') ||
+            line.includes('[PostProcess]')
+        ) {
+            state.updateQueueEntry(entry.id, { status: 'extracting' });
+            state.broadcastToWebPanels({
+                v: 1,
+                type: 'download-status',
+                id: entry.id,
+                status: 'extracting',
+            });
+        }
+    };
+
+    // onData handler — processes both stdout and stderr chunks.
+    // Uses partial-line buffering to handle arbitrary chunk boundaries.
     const onData = (chunk: ShellDataChunk): void => {
         if (chunk.stream === 'stdout') {
-            // Parse progress lines
-            const lines = chunk.data.split('\n');
+            const data = stdoutPartial + chunk.data;
+            const lines = data.split('\n');
+            // Last element is either '' (data ended with \n) or an incomplete line
+            stdoutPartial = lines.pop() ?? '';
             for (const line of lines) {
-                const progress = parseProgress(line);
-                if (progress) {
-                    broadcastProgress(
-                        progress.percent,
-                        progress.speed,
-                        progress.eta,
-                        currentAttempt,
-                        currentMaxAttempts,
-                    );
-                }
-
-                // Track final file path from --print after_move
-                if (line.includes('after_move:filepath:')) {
-                    const idx = line.indexOf('after_move:filepath:');
-                    finalFilePath = line.slice(idx + 'after_move:filepath:'.length).trim();
-                }
-
-                // Track destination path as fallback
-                const destMatch = line.match(/\[download\]\s+Destination:\s+(.+)/);
-                if (destMatch && !finalFilePath) {
-                    finalFilePath = destMatch[1].trim();
-                }
-
-                // Post-processing state transitions: [Merger], [ExtractAudio], [PostProcess]
-                if (
-                    line.includes('[Merger]') ||
-                    line.includes('[ExtractAudio]') ||
-                    line.includes('[PostProcess]')
-                ) {
-                    state.updateQueueEntry(entry.id, { status: 'extracting' });
-                    state.broadcastToWebPanels({
-                        v: 1,
-                        type: 'download-status',
-                        id: entry.id,
-                        status: 'extracting',
-                    });
-                }
+                processStdoutLine(line);
             }
         } else {
             // stderr — accumulate for error parsing on failure
             accumulatedStderr += chunk.data;
 
-            // Watch for ERROR:/WARNING: lines
-            const lines = chunk.data.split('\n');
-            for (const line of lines) {
-                if (/ERROR:|WARNING:/.test(line)) {
-                    // Tracked via accumulatedStderr for parseYtDlpError
-                }
-            }
+            // Also parse complete lines for real-time tracking
+            const data = stderrPartial + chunk.data;
+            const lines = data.split('\n');
+            stderrPartial = lines.pop() ?? '';
+            // stderr lines tracked via accumulatedStderr for parseYtDlpError
         }
     };
 
@@ -900,6 +932,12 @@ async function runOne(entry: QueueEntry): Promise<void> {
 
     // ── Success path ──────────────────────────────────────────────────
     if (result.exitCode === 0) {
+        // Flush any remaining partial stdout line (may contain after_move marker)
+        if (stdoutPartial) {
+            processStdoutLine(stdoutPartial);
+            stdoutPartial = '';
+        }
+
         // Parse final file path from accumulated output if not already captured
         if (!finalFilePath) {
             const afterMoveMatch = result.stdout.match(/after_move:filepath:(.+)/);
@@ -924,39 +962,37 @@ async function runOne(entry: QueueEntry): Promise<void> {
             }
         }
 
-        // Guard: do NOT create a LibraryEntry or mark complete without a
-        // concrete file path. Exit-0 without a path happens when the file
-        // was already in --download-archive ("has already been downloaded").
-        // Treat as a handled skip — mark complete but do not add to library.
         if (!finalFilePath) {
-            const isArchiveSkip = result.stdout.includes('has already been downloaded') ||
-                result.stdout.includes('has already been recorded');
+            // Fallback: parse "already been downloaded" — yt-dlp emits:
+            //   [download] /path/to/file has already been downloaded
+            const alreadyMatch = result.stdout.match(
+                /\[download\]\s+(.+)\s+has already been downloaded/,
+            );
+            if (alreadyMatch) {
+                finalFilePath = alreadyMatch[1].trim();
+            }
+        }
 
+        // Guard: do NOT create a LibraryEntry or mark complete without a
+        // concrete file path. If no path could be parsed despite exit-0,
+        // this is an unknown parser miss — treat as failure so downstream
+        // actions don't break on blank entries.
+        if (!finalFilePath) {
             console.warn(
-                `[yt-dlp] exit 0 but no file path found for ${entry.id}` +
-                (isArchiveSkip ? ' (archive skip)' : ''),
+                `[yt-dlp] exit 0 but no file path found for ${entry.id} — treating as failure`,
             );
 
-            // Emit final progress synchronously
-            state.broadcastToWebPanels({
-                v: 1,
-                type: 'download-progress',
-                id: entry.id,
-                percent: 100,
-                attempt: currentAttempt,
-                maxAttempts: currentMaxAttempts,
-            });
-
             state.updateQueueEntry(entry.id, {
-                status: 'complete',
-                progress: 100,
+                status: 'failed',
+                errorMessage: 'Download completed but file path could not be determined',
             });
 
             state.broadcastToWebPanels({
                 v: 1,
                 type: 'download-status',
                 id: entry.id,
-                status: 'complete',
+                status: 'failed',
+                errorMessage: 'Download completed but file path could not be determined',
             });
 
             return;
