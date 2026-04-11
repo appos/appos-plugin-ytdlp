@@ -31,7 +31,7 @@ import {
     resumeInterruptedQueue,
 } from './services/downloader';
 import { registerWorkspace, applyIfFirstRun } from './workspace/template';
-import { registerMenuBar } from './menubar/menubar';
+import { registerMenubar } from './menubar/menubar';
 import { registerSmartFolders } from './smart-folders/filters';
 import { registerDownloadPanel } from './panels/download-panel';
 import { registerLibraryPanel } from './panels/library-panel';
@@ -118,7 +118,7 @@ const disposables: Array<() => void> = [];
     await applyIfFirstRun(ctx);
 
     // 9. Register menubar item
-    await registerMenuBar(ctx);
+    disposables.push(await registerMenubar(ctx));
 
     // 10. Register smart folder filters
     await registerSmartFolders(ctx);
