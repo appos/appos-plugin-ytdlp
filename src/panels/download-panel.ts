@@ -240,7 +240,7 @@ export async function registerDownloadPanel(
 
         const handler = formHandlers[parsed.type];
         if (handler) {
-            Promise.resolve(handler(parsed)).catch((err) => {
+            Promise.resolve().then(() => handler(parsed)).catch((err) => {
                 // Log redacted summary — never include raw error which may
                 // contain user URLs, proxy credentials, or custom args
                 const errName = err instanceof Error ? err.constructor.name : 'unknown';

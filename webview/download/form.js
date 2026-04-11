@@ -214,6 +214,10 @@ bridge.onMessage((data) => {
     switch (data.type) {
         case 'state-update':
             handleStateUpdate(data);
+            clearSubmitGuard();
+            break;
+        case 'queue-update':
+            clearSubmitGuard();
             break;
         case 'probe-result':
             handleProbeResult(data);
@@ -496,13 +500,22 @@ enqueueBtn.addEventListener('click', () => {
         }));
     }
 
-    // Re-enable after a short delay — fire-and-forget protocol means
-    // we don't get an ack, but the queue-update broadcast arrives quickly.
-    window.setTimeout(() => {
-        isSubmitting = false;
-        updateSubmitState();
-    }, 1000);
+    // Re-enabled by clearSubmitGuard() on queue-update or state-update,
+    // which the plugin broadcasts after enqueue. Fallback timeout ensures
+    // recovery if the broadcast is lost or the enqueue throws server-side.
+    submitGuardTimeout = window.setTimeout(clearSubmitGuard, 5000);
 });
+
+/** @type {number} */
+let submitGuardTimeout = 0;
+
+function clearSubmitGuard() {
+    if (!isSubmitting) return;
+    clearTimeout(submitGuardTimeout);
+    submitGuardTimeout = 0;
+    isSubmitting = false;
+    updateSubmitState();
+}
 
 // ── Initialization ──────────────────────────────────────────────────
 
