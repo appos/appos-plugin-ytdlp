@@ -482,6 +482,8 @@ export async function registerDownloadPanel(
 
                 // Send fallback error payloads so the webview recovers visibly
                 if (parsed.type === 'probe-url') {
+                    // Cast: type narrowing already checked parsed.type but the
+                    // catch block loses union narrowing — runtime-checked below
                     const pbId = (parsed as any).probeId;
                     if (typeof pbId === 'string' && pbId) {
                         const url = (parsed as any).url ?? '';
@@ -494,6 +496,7 @@ export async function registerDownloadPanel(
                         });
                     }
                 } else if (parsed.type === 'request-cli-preview') {
+                    // Cast: same catch-block narrowing loss — runtime-checked below
                     const pvId = (parsed as any).previewId;
                     if (typeof pvId === 'string' && pvId) {
                         ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
@@ -508,6 +511,7 @@ export async function registerDownloadPanel(
                         'Download failed to enqueue \u2014 please try again',
                         { kind: 'error' },
                     );
+                    // Cast: same catch-block narrowing loss — runtime-checked below
                     const reqId = (parsed as any).requestId;
                     if (typeof reqId === 'string' && reqId) {
                         ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {

@@ -1,106 +1,139 @@
 # yt-dlp Media Downloader
 
-> The flagship AppOS plugin — a polished GUI for yt-dlp that turns command-line media downloading into a visual, accessible experience.
+> A polished GUI for yt-dlp -- paste a URL, pick a format, download. First title in the AppOS Plugin Store.
 
-**First title in the AppOS Plugin Store.** This plugin demonstrates the full breadth of the AppOS plugin API: webview panels, streaming shell output, workspace templates, menubar integration, smart folders, and cross-pane interactions. It also serves as the reference implementation for the distributed Plugin Store model.
+![Download panel with a queued video](assets/screenshot-download.png)
 
-## Features
+## What it does
 
-- **Paste & Download** — Paste any supported URL, auto-probe for formats, pick quality, download with one click
-- **Streaming Progress** — Real-time download progress via `pipeShellToWebPanel()` with speed, ETA, and visual progress bars
-- **Playlist Support** — Lightweight playlist probing, select/deselect individual videos, batch queue with group tags
-- **Library Browser** — Grid view of downloaded media with thumbnails, metadata, favorites, and smart folder filtering
-- **Media Playback** — Click any library entry to play in the native `.fileViewer` pane
-- **Web Browser** — Built-in browser tab for finding media to download
-- **MenuBar** — Background downloads continue when the window is closed; icon + badge count in the menu bar
-- **Smart Folders** — Videos, Audio, Favorites, Recent — registered via the Smart Folders API
-- **Human-Readable Errors** — yt-dlp stderr parsed into clear, actionable messages for non-technical users
-- **Cross-Pane Integration** — Drag files, click to play, right-click to reveal, drag URLs from browser
-
-## Screenshots
-
-<!-- TODO: Add screenshots after initial UI implementation -->
+- **Paste and Download** -- paste any supported URL, auto-probe for formats, pick quality, download with one click
+- **Streaming Progress** -- real-time progress bars via `pipeShellToWebPanel` with speed, ETA, and per-entry status
+- **Playlist Support** -- lightweight flat-playlist probing (capped at 500 entries), per-video selection, batch queueing with group tags
+- **Library Browser** -- grid/list view of completed downloads with thumbnails, search, sort, and favorites
+- **Media Playback** -- click any library entry to play in the native file viewer pane
+- **Smart Folders** -- Videos, Audio, Favorites, Recent (7 days) via the Smart Folders API
+- **MenuBar Integration** -- background downloads with badge count; click the icon to open the workspace
+- **Workspace Template** -- dual-pane layout with downloads on the left, library + file browser + web browser on the right
+- **Resume Loop** -- survives the 120-second host shell timeout via `--continue` + `--download-archive` with progress-aware retries
+- **Human-Readable Errors** -- yt-dlp stderr parsed into clear, actionable messages for non-technical users
+- **Security** -- URL validation, yt-dlp argument deny-list (blocks `--exec`, `--batch-file`, etc.), filename template sanitization
 
 ## Requirements
 
 - **AppOS (2Panez)** v2.4.0 or later
-- **yt-dlp** — Install via Homebrew: `brew install yt-dlp`
-- **ffmpeg** (optional) — Install via Homebrew: `brew install ffmpeg`
+- **macOS** 13.0 or later (Ventura+)
+- **yt-dlp** (required) -- install via Homebrew: `brew install yt-dlp`
+- **ffmpeg** (optional) -- install via Homebrew: `brew install ffmpeg`
 
-Missing dependencies are surfaced in the host's Dependency Issues sidebar with install hints and clickable links.
+Dependencies are managed by the host's fn-50 system. If yt-dlp or ffmpeg is missing, a Dependency Issues panel appears in the sidebar with install hints and clickable links. The plugin enters degraded mode (banner shown, downloads blocked) until yt-dlp is available.
 
 ## Installation
 
 ### From the Plugin Store (recommended)
-Search for "yt-dlp" in the AppOS Plugin Store and click Install.
+
+Search for "yt-dlp" in the AppOS Plugin Store and click Install. Grant the requested permissions when prompted. The plugin's menubar icon appears immediately.
 
 ### Manual
-```bash
-git clone https://github.com/acebytes/appos-plugin-ytdlp.git
-cd appos-plugin-ytdlp
-npm install && npm run build
-cp -r . ~/Library/Application\ Support/com.twopanez/plugins/space.appos.ytdlp/
-```
+
+    git clone https://github.com/acebytes/appos-plugin-ytdlp.git
+    cd appos-plugin-ytdlp
+    npm install && npm run build
+    cp -r . ~/Library/Application\ Support/com.twopanez/plugins/space.appos.ytdlp/
 
 Restart AppOS to load the plugin.
 
+## How it works (for plugin developers)
+
+This plugin is the canonical reference for the AppOS Plugin API. Every pattern listed below is production-tested and commented.
+
+| Pattern | Files |
+|---------|-------|
+| WebView panels (register, message handler, bidirectional messaging) | `src/panels/download-panel.ts`, `src/panels/library-panel.ts` |
+| `pipeShellToWebPanel` (direct CLI-to-WebView streaming) | `src/services/downloader.ts` |
+| `shell.execute` with `onData` (streaming shell output) | `src/services/downloader.ts`, `src/services/metadata-service.ts` |
+| Shell-with-retry (120s timeout mitigation via resume loop) | `src/services/shell-with-retry.ts` |
+| Workspace templates (dual-pane layout) | `src/workspace/template.ts` |
+| MenuBar integration (icon, reactive badge, click-to-open) | `src/menubar/menubar.ts` |
+| Smart folder filter types (closure-based evaluate) | `src/smart-folders/filters.ts` |
+| Cache API persistence (sharded, debounced, generation-guarded) | `src/core/state.ts` |
+| fn-50 dependency management (`ctx.lifecycle.*`) | `src/main.ts` |
+| Security module (URL validation, arg deny-list, template sanitization) | `src/core/security.ts` |
+| Error parsing (stderr to human-readable messages) | `src/core/error-parser.ts` |
+| WebView bridge (host-injected `window.twopanez` wrapper) | `webview/shared/bridge.js` |
+| Versioned message protocol (v:1 discriminated unions) | `src/types/webview-messages.ts`, `webview/shared/messages.js` |
+| Degraded-state banner (accessible, auto-hides on satisfied) | `webview/shared/degraded-banner.js` |
+| Keyed list rendering with DOM diffing | `webview/shared/ui-helpers.js` |
+
 ## Architecture
 
-This plugin uses a **modular core + extension** architecture:
+    src/
+    +-- main.ts                  # Entry point -- activation order, lifecycle, disposables
+    +-- constants.ts             # Panel IDs, timing, error patterns, format presets
+    +-- types/
+    |   +-- index.ts             # Barrel re-export
+    |   +-- plugin-state.ts      # Queue/library/settings shapes, error categories
+    |   +-- webview-messages.ts  # Versioned message contract (single source of truth)
+    |   +-- yt-dlp.ts            # Raw JSON types, metadata, playlist, progress
+    +-- core/
+    |   +-- error-parser.ts      # stderr -> ParsedError (pure, no host deps)
+    |   +-- security.ts          # URL validator, arg deny-list, template sanitizer
+    |   +-- state.ts             # Cache API persistence, pub/sub, panel broadcast
+    |   +-- paths.ts             # Home-dir expansion, outputDir validation
+    +-- services/
+    |   +-- shell-with-retry.ts  # 120s timeout mitigation, resume args builder
+    |   +-- downloader.ts        # Queue processor, pipeShellToWebPanel, cancel/retry
+    |   +-- metadata-service.ts  # URL probing via --dump-json, playlist detection
+    |   +-- playlist-service.ts  # --flat-playlist probe, URL normalization, selection
+    +-- panels/
+    |   +-- download-panel.ts    # Download panel registration and message routing
+    |   +-- library-panel.ts     # Library panel registration and message routing
+    +-- workspace/
+    |   +-- template.ts          # Dual-pane workspace, first-run auto-apply
+    +-- menubar/
+    |   +-- menubar.ts           # NSStatusItem, reactive badge, click-to-open
+    +-- smart-folders/
+        +-- filters.ts           # Videos/Audio/Favorites/Recent filter types
 
-```
-src/
-├── main.ts              # Entry point — wires up all modules
-├── types.ts             # Shared TypeScript interfaces
-├── constants.ts         # Error patterns, config, panel IDs
-├── core/
-│   ├── state.ts         # Central state (Cache API backed)
-│   └── error-parser.ts  # stderr → human-readable messages
-├── panels/                  # WebView panel registration (added by fn-2.10/fn-2.12)
-├── services/
-│   ├── downloader.ts    # Shell execution + progress parsing
-│   ├── metadata-service.ts  # yt-dlp --dump-json probing
-│   └── playlist-service.ts  # Flat playlist enumeration
-├── workspace/
-│   └── template.ts      # Full window layout template
-├── menubar/
-│   └── menubar.ts       # MenuBar icon + badge
-└── smart-folders/
-    └── filters.ts       # Smart folder filter types
-```
-
-## For Plugin Developers
-
-This plugin is designed as a **reference implementation** for the AppOS Plugin Store. It demonstrates:
-
-| API | How it's used |
-|-----|--------------|
-| `registerWebPanel()` | Two WebView panels (download + library) with bidirectional messaging |
-| `pipeShellToWebPanel()` | Direct CLI output streaming to the download panel |
-| `shell.execute()` with `onData` | Real-time progress parsing from yt-dlp |
-| `workspaces.register()` | Full window layout mixing webviews + native panes |
-| `menubar.register()` | Background download status with badge count |
-| `smartFolders.registerFilterType()` | Custom library filters |
-| `cache.get/set` | Persistent state (queue, library, settings) |
-| `feedback.toast()` | User notifications for errors and completions |
-
-The Plugin Store follows the **distributed marketplace model** (inspired by Claude Code marketplace repositories). This repo's structure — manifest, assets, README, metadata conventions — serves as the canonical template for developers publishing to their own stores.
+    webview/
+    +-- shared/
+    |   +-- bridge.js            # Host bridge wrapper (twopanez -> stable API)
+    |   +-- messages.js          # Message builder and inbound validator
+    |   +-- degraded-banner.js   # Dependency-missing banner (accessible)
+    |   +-- ui-helpers.js        # Debounce, throttle, keyed renderList, escapeHtml
+    |   +-- styles.css           # Shared base styles
+    +-- download/
+    |   +-- index.html           # Download panel markup
+    |   +-- form.js              # URL input, probe, playlist, advanced options
+    |   +-- queue.js             # Queue view with progress, cancel, retry
+    |   +-- switch.js            # Form/queue tab switching with auto-switch
+    |   +-- styles.css           # Download panel styles
+    +-- library/
+        +-- index.html           # Library panel markup
+        +-- app.js               # Grid/list, search, sort, favorites, virtualization
+        +-- styles.css           # Library panel styles
 
 ## Development
 
-```bash
-npm install
-npm run build          # One-shot build
-npm run watch          # Watch mode (rebuild on save)
-npm run typecheck      # TypeScript type checking
-```
+    npm install
+    npm run build          # One-shot build (esbuild -> dist/main.js)
+    npm run watch          # Watch mode (rebuild on save)
+    npm run typecheck      # TypeScript type checking (tsc --noEmit)
+    npm run test:units     # Unit tests (error parser, security, state, paths, services)
+    npm run test:smoke     # Smoke test (loads bundle, calls activate, exercises fixtures)
 
 Deploy to AppOS for testing:
-```bash
-rsync -av --exclude node_modules --exclude .git . \
-  ~/Library/Application\ Support/com.twopanez/plugins/space.appos.ytdlp/
-```
+
+    rsync -av --exclude node_modules --exclude .git . \
+      ~/Library/Application\ Support/com.twopanez/plugins/space.appos.ytdlp/
+
+## Known limitations
+
+- **Cancellation is best-effort.** Shell processes cannot be killed mid-flight from the plugin layer; cancel takes effect at the next retry-loop attempt boundary.
+- **ffmpeg subprocess orphans on cancel during merge.** yt-dlp spawns ffmpeg as a child process; the host's `Process.terminate()` only signals the direct child. Orphaned ffmpeg processes clean up on their own but may briefly consume resources.
+- **Playlist cap of 500 entries per probe.** Flat-playlist enumeration must complete within the 120s shell timeout. Larger playlists require pagination (planned for v1.1).
+- **No cookies-from-browser in v1.** The `--cookies-from-browser` flag is on the deny-list. Browser cookie support with explicit UX is planned for v1.1.
+- **No home-directory API.** The SDK does not expose `~` resolution; users must provide an absolute path for `outputDir` in plugin settings.
 
 ## License
 
-MIT — see [LICENSE](LICENSE)
+MIT -- see [LICENSE](LICENSE)
