@@ -59,8 +59,13 @@ let ffmpegMissingFormats = [];
 let userChangedFormat = false;
 let userChangedQuality = false;
 
-/** Formats that require ffmpeg for transcoding. */
-const FFMPEG_REQUIRED_FORMATS = ['mp3', 'm4a'];
+/**
+ * Formats that require ffmpeg for transcoding or merging.
+ * - mp3/m4a: audio extraction needs ffmpeg transcode
+ * - mp4/webm: preferred merge path needs ffmpeg (downloader auto-downgrades
+ *   to pre-muxed fallback without ffmpeg, but quality may be lower)
+ */
+const FFMPEG_REQUIRED_FORMATS = ['mp3', 'm4a', 'mp4', 'webm'];
 
 /** Last known queue length from state-update/queue-update broadcasts. */
 let lastKnownQueueLength = 0;

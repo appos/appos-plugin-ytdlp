@@ -464,8 +464,13 @@ export async function registerDownloadPanel(
 
     const unsubscribeQueue = state.subscribe(throttledBroadcast);
 
-    // Step 6: Wire message handler — onWebPanelMessage returns void (no unsubscribe)
+    // Step 6: Wire message handler — onWebPanelMessage returns void (no unsubscribe).
+    // Guard against double-fire after deactivate by checking a disposed flag.
+    let disposed = false;
+
     ctx.ui.onWebPanelMessage(PANELS.DOWNLOAD, (envelope) => {
+        if (disposed) return;
+
         const parsed = parseInbound(envelope.data);
         if (!parsed) {
             // parseInbound already logs a redacted summary (keys only, no values)
@@ -528,10 +533,12 @@ export async function registerDownloadPanel(
         }
     });
 
-    // Return disposer — clean up the queue-update subscription.
-    // Guard clearTimeout for runtimes without timer APIs (the no-timer
-    // fallback never sets throttleTimer, so this is purely defensive).
+    // Return disposer — clean up the queue-update subscription and
+    // disable the message handler. onWebPanelMessage has no SDK-level
+    // unsubscribe (returns void), so we use the `disposed` flag to
+    // no-op incoming messages after teardown.
     return () => {
+        disposed = true;
         if (typeof clearTimeout === 'function' && throttleTimer !== undefined) {
             clearTimeout(throttleTimer);
         }

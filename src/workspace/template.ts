@@ -148,6 +148,7 @@ export async function registerWorkspace(ctx: PluginContext): Promise<() => void>
  * switcher. Marks first run as complete afterwards.
  *
  * @param ctx - Plugin context.
+ * @returns Resolves when the first-run check (and optional apply) completes.
  */
 export async function applyIfFirstRun(ctx: PluginContext): Promise<void> {
     try {

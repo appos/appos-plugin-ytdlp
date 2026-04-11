@@ -314,6 +314,9 @@ export type PanelInboundMessage =
  *
  * Performs envelope-only validation — does not runtime-check the full
  * discriminated union payloads (TypeScript handles that at compile time).
+ *
+ * @param raw - The raw `msg.data` value from the host envelope.
+ * @returns The parsed inbound message, or `null` if the envelope is malformed.
  */
 export function parseInbound(raw: unknown): PanelInboundMessage | null {
     if (
