@@ -234,7 +234,7 @@ export async function registerDownloadPanel(
     ctx.ui.onWebPanelMessage(PANELS.DOWNLOAD, (envelope) => {
         const parsed = parseInbound(envelope.data);
         if (!parsed) {
-            console.warn('[yt-dlp] Invalid webview message', envelope.data);
+            // parseInbound already logs a redacted summary (keys only, no values)
             return;
         }
 
@@ -242,6 +242,22 @@ export async function registerDownloadPanel(
         if (handler) {
             Promise.resolve(handler(parsed)).catch((err) => {
                 console.error(`[yt-dlp] Handler "${parsed.type}" threw:`, err);
+                // Send fallback error payloads so the webview recovers visibly
+                if (parsed.type === 'probe-url') {
+                    const url = (parsed as any).url ?? '';
+                    ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                        v: 1,
+                        type: 'probe-error',
+                        url,
+                        error: { message: 'Internal error during probe', category: 'unknown' as const, raw: '', recoverable: false },
+                    });
+                } else if (parsed.type === 'request-cli-preview') {
+                    ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                        v: 1,
+                        type: 'cli-preview',
+                        error: 'Internal error generating preview',
+                    });
+                }
             });
         }
         // Unhandled types fall through to queue-side handlers (fn-2.11)

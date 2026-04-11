@@ -62,6 +62,14 @@ let userChangedQuality = false;
 /** Formats that require ffmpeg for transcoding. */
 const FFMPEG_REQUIRED_FORMATS = ['mp3', 'm4a'];
 
+/**
+ * Probe lifecycle state.
+ * - 'idle': no probe in flight, submit allowed
+ * - 'pending': probe request sent, awaiting response — submit disabled
+ * - 'resolved': probe completed (video or playlist), submit allowed
+ */
+let probeState = 'idle';
+
 // ── Probe state management ──────────────────────────────────────────
 
 /**
@@ -173,16 +181,27 @@ function debouncedCliPreview() {
 
 // ── URL probe ───────────────────────────────────────────────────────
 
+/**
+ * Update submit button enabled state based on probe lifecycle.
+ */
+function updateSubmitState() {
+    enqueueBtn.disabled = probeState === 'pending' || !urlInput.value.trim();
+}
+
 // Clear probe-derived state immediately on every keystroke so stale
 // metadata/playlist is not actionable during the debounce window.
 urlInput.addEventListener('input', () => {
     clearProbeState();
+    probeState = 'idle';
     probeStatus.textContent = '';
     probeStatus.className = 'yt-probe-status';
+    updateSubmitState();
 });
 
 const cleanupUrlDebounce = debouncedInput(urlInput, 500, (url) => {
     if (!url.trim()) return;
+    probeState = 'pending';
+    updateSubmitState();
     probeStatus.textContent = 'Probing\u2026';
     probeStatus.className = 'yt-probe-status';
     bridge.send(msg('probe-url', { url: url.trim() }));
@@ -255,9 +274,11 @@ function handleProbeResult(data) {
     // Ignore stale response if URL has changed since probe was sent
     if (data.url && data.url !== urlInput.value.trim()) return;
 
+    probeState = 'resolved';
     probeStatus.textContent = '';
     probeStatus.className = 'yt-probe-status';
     clearProbeState();
+    updateSubmitState();
 
     const meta = data.metadata;
     if (!meta) return;
@@ -286,9 +307,11 @@ function handleProbeError(data) {
     // Ignore stale response if URL has changed since probe was sent
     if (data.url && data.url !== urlInput.value.trim()) return;
 
+    probeState = 'resolved';
     probeStatus.textContent = data.error?.message || 'Probe failed';
     probeStatus.className = 'yt-probe-status yt-probe-status--error';
     clearProbeState();
+    updateSubmitState();
 }
 
 /**
@@ -298,9 +321,11 @@ function handlePlaylistData(data) {
     // Ignore stale response if URL has changed since probe was sent
     if (data.playlistUrl && data.playlistUrl !== urlInput.value.trim()) return;
 
+    probeState = 'resolved';
     probeStatus.textContent = '';
     probeStatus.className = 'yt-probe-status';
     metadataDisplay.hidden = true;
+    updateSubmitState();
 
     currentPlaylistUrl = data.playlistUrl;
     currentPlaylistEntries = data.entries || [];
