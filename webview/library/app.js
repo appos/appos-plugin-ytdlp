@@ -18,10 +18,9 @@
  * Host-side caching via cache.set('ytdlp:thumb:...') is a v1.1 optimization.
  *
  * CSP: All JS loaded as <script type="module"> -- no inline scripts.
- * All styling via CSS classes except virtualization spacers, which require
- * dynamic heights set at element creation via setAttribute('style', ...).
- * This is the only exception -- spacer heights depend on scroll position
- * and dataset size at runtime and cannot be pre-defined as CSS classes.
+ * All styling via CSS classes. Virtualization spacer heights are written
+ * as CSS rules into a dynamic <style> element (not inline style=
+ * attributes) to remain CSP-safe.
  *
  * @module webview/library/app
  */
@@ -29,7 +28,7 @@
 import { bridge } from '../shared/bridge.js';
 import { msg, validateInbound } from '../shared/messages.js';
 import { renderDegradedBanner } from '../shared/degraded-banner.js';
-import { debouncedInput, escapeHtml } from '../shared/ui-helpers.js';
+import { debouncedInput, renderList, escapeHtml } from '../shared/ui-helpers.js';
 
 // ── Constants ─────────────────────────────────────────────────────
 
@@ -501,7 +500,28 @@ function createListRow(item) {
 let scrollCleanup = null;
 
 /**
- * Main render function -- rebuilds the library container.
+ * Dynamic <style> element for virtualization spacer heights.
+ * Avoids inline style attributes (element.style / setAttribute('style'))
+ * which may be blocked by CSP. Instead, spacer sizes are written as CSS
+ * rules into this element, which is CSP-safe as long as <style> elements
+ * are permitted (they are -- the CSP concern is about inline style=
+ * attributes on HTML elements, not <style> blocks).
+ */
+let spacerStyleEl = null;
+
+function getSpacerStyleEl() {
+    if (!spacerStyleEl) {
+        spacerStyleEl = document.createElement('style');
+        spacerStyleEl.id = 'yt-spacer-styles';
+        document.head.appendChild(spacerStyleEl);
+    }
+    return spacerStyleEl;
+}
+
+/**
+ * Main render function -- updates the library container.
+ * Called on data changes (state-update, library-update) without
+ * resetting scroll position to preserve the user's place.
  */
 function render() {
     // Clean up previous scroll listener
@@ -522,11 +542,6 @@ function render() {
     container.hidden = false;
     emptyState.hidden = true;
 
-    // Reset scroll position when filters/sort/view change so
-    // virtualized list doesn't end up with startIdx past endIdx
-    // when the filtered set shrinks.
-    container.scrollTop = 0;
-
     if (view === 'grid') {
         renderGrid(filtered);
     } else {
@@ -535,20 +550,34 @@ function render() {
 }
 
 /**
- * Render grid view -- full DOM build with content-visibility: auto.
+ * Render with scroll reset -- called when the user changes search,
+ * sort, view mode, or favorites filter. Passive data updates (e.g.
+ * toggling a favorite, background library-update) call render()
+ * without reset so the user's scroll position is preserved.
+ */
+function renderWithReset() {
+    container.scrollTop = 0;
+    render();
+}
+
+/**
+ * Render grid view using keyed renderList for in-place updates.
+ * Cards use content-visibility: auto for soft virtualization.
  * @param {Array<object>} filtered
  */
 function renderGrid(filtered) {
     container.className = 'yt-library-container yt-library-container--grid';
 
-    // Clear existing children
-    while (container.firstChild) container.firstChild.remove();
-
-    const fragment = document.createDocumentFragment();
-    for (const item of filtered) {
-        fragment.appendChild(createGridCard(item));
-    }
-    container.appendChild(fragment);
+    renderList(container, filtered, {
+        getKey: (item) => item.id,
+        render: (item, existing) => {
+            // Always create fresh cards -- grid cards have complex
+            // internal state (thumbnails, context menus) that is
+            // cheaper to rebuild than diff. renderList handles
+            // add/remove/reorder so removed items are cleaned up.
+            return createGridCard(item);
+        },
+    });
 }
 
 /**
@@ -559,13 +588,13 @@ function renderListView(filtered) {
     container.className = 'yt-library-container yt-library-container--list';
 
     if (filtered.length <= VIRTUAL_THRESHOLD) {
-        // Simple render -- no virtualization
-        while (container.firstChild) container.firstChild.remove();
-        const fragment = document.createDocumentFragment();
-        for (const item of filtered) {
-            fragment.appendChild(createListRow(item));
-        }
-        container.appendChild(fragment);
+        // Simple keyed render -- no virtualization
+        renderList(container, filtered, {
+            getKey: (item) => item.id,
+            render: (item, existing) => {
+                return createListRow(item);
+            },
+        });
         return;
     }
 
@@ -579,9 +608,14 @@ function renderListView(filtered) {
  * Uses fixed row height with spacer divs above/below the visible window.
  * Buffer: 10 rows above and below the viewport.
  *
+ * Spacer heights are written as CSS rules into a dynamic <style> element
+ * rather than inline style attributes, to stay CSP-safe.
+ *
  * @param {Array<object>} filtered
  */
 function renderVirtualList(filtered) {
+    const styleEl = getSpacerStyleEl();
+
     /**
      * Render the visible window based on current scroll position.
      */
@@ -599,16 +633,22 @@ function renderVirtualList(filtered) {
         const startIdx = Math.max(0, firstVisible - VIRTUAL_BUFFER);
         const endIdx = Math.min(filtered.length, lastVisible + VIRTUAL_BUFFER);
 
+        // Compute spacer heights
+        const topHeight = startIdx * LIST_ROW_HEIGHT;
+        const bottomHeight = (filtered.length - endIdx) * LIST_ROW_HEIGHT;
+
+        // Write spacer sizes as CSS rules (avoids inline style attributes)
+        styleEl.textContent =
+            '.yt-list-spacer--top{block-size:' + topHeight + 'px}' +
+            '.yt-list-spacer--bottom{block-size:' + bottomHeight + 'px}';
+
         // Clear and rebuild
         while (container.firstChild) container.firstChild.remove();
 
-        // Top spacer -- dynamic height set via setAttribute at creation
-        // time (documented exception to the no-inline-style convention;
-        // virtualization spacer heights are runtime-computed).
-        if (startIdx > 0) {
+        // Top spacer
+        if (topHeight > 0) {
             const topSpacer = document.createElement('div');
-            topSpacer.className = 'yt-list-spacer';
-            topSpacer.setAttribute('style', 'block-size:' + (startIdx * LIST_ROW_HEIGHT) + 'px');
+            topSpacer.className = 'yt-list-spacer yt-list-spacer--top';
             container.appendChild(topSpacer);
         }
 
@@ -620,11 +660,9 @@ function renderVirtualList(filtered) {
         container.appendChild(fragment);
 
         // Bottom spacer
-        const bottomSpace = (filtered.length - endIdx) * LIST_ROW_HEIGHT;
-        if (bottomSpace > 0) {
+        if (bottomHeight > 0) {
             const bottomSpacer = document.createElement('div');
-            bottomSpacer.className = 'yt-list-spacer';
-            bottomSpacer.setAttribute('style', 'block-size:' + bottomSpace + 'px');
+            bottomSpacer.className = 'yt-list-spacer yt-list-spacer--bottom';
             container.appendChild(bottomSpacer);
         }
     }
@@ -659,7 +697,7 @@ for (const btn of viewBtns) {
             b.setAttribute('aria-checked', String(isActive));
         }
 
-        render();
+        renderWithReset();
     });
 }
 
@@ -667,21 +705,21 @@ for (const btn of viewBtns) {
 
 sortSelect.addEventListener('change', () => {
     sort = sortSelect.value;
-    render();
+    renderWithReset();
 });
 
 // ── Search (debounced 250ms) ──────────────────────────────────────
 
 debouncedInput(searchInput, SEARCH_DEBOUNCE_MS, (value) => {
     search = value;
-    render();
+    renderWithReset();
 });
 
 // ── Favorites toggle ──────────────────────────────────────────────
 
 favsCheckbox.addEventListener('change', () => {
     favsOnly = favsCheckbox.checked;
-    render();
+    renderWithReset();
 });
 
 // ── Message handling ──────────────────────────────────────────────

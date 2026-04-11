@@ -380,9 +380,10 @@ body {
 }
 
 /* ── Virtualization spacers ───────────────────────────────────── */
-/* Spacer block-size is set via setAttribute('style', ...) at
-   element creation time — the only dynamic sizing in the panel.
-   See app.js file header for rationale on this exception. */
+/* Spacer block-size is set via CSS rules in a dynamic <style>
+   element managed by app.js (CSP-safe, no inline style attributes).
+   .yt-list-spacer--top and --bottom get their block-size from
+   those dynamic rules. */
 
 .yt-list-spacer {
     flex-shrink: 0;
