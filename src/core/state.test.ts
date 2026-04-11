@@ -149,8 +149,12 @@ function makeQueueFields(url: string): any {
 
         assert.equal(getQueue().length, 1);
         assert.equal(getLibrary().length, 1);
-        // Library entries missing 'request' get it backfilled
-        assert.ok(getLibrary()[0].request != null, 'library entry has backfilled request');
+        // Library entries missing 'request' get it backfilled from filePath
+        const libReq = getLibrary()[0].request;
+        assert.ok(libReq != null, 'library entry has backfilled request');
+        assert.equal(libReq.outputDir, '/tmp', 'outputDir derived from filePath parent dir');
+        assert.equal(libReq.archivePath, '/tmp/.ytdlp-archive', 'archivePath follows canonical layout');
+        assert.equal(libReq.tempDir, '/tmp/.ytdlp-temp', 'tempDir follows canonical layout');
         assert.equal(getState().history.length, 1);
     });
 

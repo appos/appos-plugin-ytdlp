@@ -34,6 +34,11 @@ import { registerWorkspaceTemplate } from './workspace/template';
 import { registerMenuBar } from './menubar/menubar';
 import { registerSmartFolders } from './smart-folders/filters';
 
+// ── Module-level cleanup handles ─────────────────────────────────────
+
+/** Disposer for the dependency status subscription. */
+let unsubDependencyStatus: (() => void) | null = null;
+
 /**
  * Plugin activation — called by AppOS when the plugin loads.
  *
@@ -108,15 +113,29 @@ import { registerSmartFolders } from './smart-folders/filters';
         console.warn('[yt-dlp] getDependencyStatus() failed — dependency state unknown');
     }
 
-    // Subscribe to dependency changes for live updates
+    // Subscribe to dependency changes for live updates.
+    // Clean up any stale subscription from a prior activation cycle.
+    if (unsubDependencyStatus) {
+        try { unsubDependencyStatus(); } catch { /* best effort */ }
+        unsubDependencyStatus = null;
+    }
     try {
-        ctx.lifecycle.onDependencyStatusChanged((statuses) => {
+        const disposer = ctx.lifecycle.onDependencyStatusChanged((statuses) => {
             setDependencyStatuses(statuses);
             // If yt-dlp just became available and there are paused/queued entries, resume
             if (isYtDlpAvailable()) {
                 void resumeInterruptedQueue();
             }
         });
+        // The API may return a disposer string token or function — handle both.
+        if (typeof disposer === 'function') {
+            unsubDependencyStatus = disposer;
+        } else if (typeof disposer === 'string') {
+            // Token-based unsubscription — wrap for uniform cleanup
+            unsubDependencyStatus = () => {
+                try { (ctx.lifecycle as any).offDependencyStatusChanged?.(disposer); } catch { /* best effort */ }
+            };
+        }
     } catch {
         console.warn('[yt-dlp] onDependencyStatusChanged() not available');
     }
@@ -137,9 +156,14 @@ import { registerSmartFolders } from './smart-folders/filters';
  * changes are lost on shutdown.
  */
 (globalThis as any).deactivate = async function (): Promise<void> {
+    // Unsubscribe from dependency status changes to prevent stale callbacks
+    if (unsubDependencyStatus) {
+        try { unsubDependencyStatus(); } catch { /* best effort */ }
+        unsubDependencyStatus = null;
+    }
+
     // Flush all pending debounced cache writes (queue, library, history)
     await flushPersistedState();
 
     // TODO: Cancel active downloads gracefully (fn-2.16)
-    // TODO: Unsubscribe from all event listeners (fn-2.16)
 };

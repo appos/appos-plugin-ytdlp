@@ -139,8 +139,11 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
     const rawLibraryArr = Array.isArray(rawLibrary) ? (rawLibrary as LibraryEntry[]) : [];
     history = Array.isArray(rawHistory) ? (rawHistory as string[]) : [];
 
-    // Migrate: drop stale queue entries that lack a valid `request` snapshot.
-    // Pre-fn-2 entries used a different schema and cannot be resumed safely.
+    // Migrate: drop stale queue entries that lack a complete `QueueRequestSnapshot`.
+    // The downloader's `runOne()` reads all snapshot fields to build argv — a
+    // partially-migrated row would produce broken yt-dlp invocations (e.g.
+    // `-o undefined`, missing archive path). Only entries with the full shape
+    // are safe to resume.
     const validEntries: QueueEntry[] = [];
     let droppedCount = 0;
     for (const entry of rawQueueArr) {
@@ -149,8 +152,12 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
             typeof entry === 'object' &&
             entry.request &&
             typeof entry.request === 'object' &&
-            typeof entry.request.format === 'string' &&
-            typeof entry.request.outputDir === 'string'
+            typeof entry.request.format === 'string' && entry.request.format !== '' &&
+            typeof entry.request.quality === 'string' && entry.request.quality !== '' &&
+            typeof entry.request.outputDir === 'string' && entry.request.outputDir !== '' &&
+            typeof entry.request.filenameTemplate === 'string' && entry.request.filenameTemplate !== '' &&
+            typeof entry.request.archivePath === 'string' && entry.request.archivePath !== '' &&
+            typeof entry.request.tempDir === 'string' && entry.request.tempDir !== ''
         ) {
             validEntries.push(entry);
         } else {
@@ -179,15 +186,20 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
             typeof entry.fileUrl === 'string' &&
             typeof entry.sourceUrl === 'string'
         ) {
-            // Backfill request snapshot if missing (legacy entries)
+            // Backfill request snapshot from file path if missing (legacy entries).
+            // Derives outputDir from the file's parent directory so redownload
+            // targets a valid absolute path. archivePath/tempDir follow the
+            // canonical layout under outputDir.
             if (!entry.request || typeof entry.request !== 'object') {
+                const lastSlash = entry.filePath.lastIndexOf('/');
+                const derivedDir = lastSlash > 0 ? entry.filePath.slice(0, lastSlash) : '/';
                 (entry as LibraryEntry).request = {
                     format: 'best',
                     quality: 'best',
-                    outputDir: '',
+                    outputDir: derivedDir,
                     filenameTemplate: '%(title)s.%(ext)s',
-                    archivePath: '',
-                    tempDir: '',
+                    archivePath: `${derivedDir}/.ytdlp-archive`,
+                    tempDir: `${derivedDir}/.ytdlp-temp`,
                 };
             }
             validLibEntries.push(entry);
