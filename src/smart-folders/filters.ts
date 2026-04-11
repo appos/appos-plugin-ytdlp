@@ -118,12 +118,14 @@ export async function registerSmartFolders(ctx: PluginContext): Promise<() => vo
         recentByUrl = nextRecent;
     }
 
-    // Build initial lookup tables before registration so the first
-    // evaluate calls have data.
-    rebuildLookups();
-
-    // Subscribe to state changes so lookup tables stay current.
+    // Subscribe first so no mutations are missed between the initial
+    // rebuild and the first evaluate call. The explicit rebuildLookups()
+    // call below captures the current snapshot; any mutation that fires
+    // after subscribe but before rebuild simply triggers an extra rebuild.
     const unsubState = subscribe(rebuildLookups);
+
+    // Build initial lookup tables so the first evaluate calls have data.
+    rebuildLookups();
 
     // Register all four filter types in parallel. Wrapped in try/catch
     // so a partial failure cleans up the subscription and lookup tables
