@@ -188,6 +188,9 @@ function updateFfmpegDependentOptions(ffmpegAvailable) {
 let cliPreviewTimer = 0;
 function debouncedCliPreview() {
     clearTimeout(cliPreviewTimer);
+    // Invalidate immediately so stale responses arriving during the debounce
+    // window are rejected by handleCliPreview's strict correlation check.
+    activePreviewId = '';
     cliPreviewTimer = window.setTimeout(requestCliPreview, 300);
 }
 
