@@ -57,11 +57,14 @@ const EXIT_SIGKILL = 137;
 // ── Accumulated buffer cap ─────────────────────────────────────────────
 
 /**
- * Maximum bytes to keep per accumulated stream across retry attempts.
- * Tail-preserving: drops oldest bytes, keeps newest so `after_move:filepath:`
+ * Maximum characters to keep per accumulated stream across retry attempts.
+ * Tail-preserving: drops oldest characters, keeps newest so `after_move:filepath:`
  * and final `ERROR:` lines are retained.
+ *
+ * Character-based (UTF-16 code units), not byte-based. For yt-dlp's
+ * predominantly ASCII output this is effectively ~1MB per stream.
  */
-const MAX_ACCUMULATED_BYTES = 1024 * 1024; // 1 MB
+const MAX_ACCUMULATED_CHARS = 1024 * 1024; // ~1M chars
 
 // ── Public types ───────────────────────────────────────────────────────
 
@@ -111,7 +114,7 @@ function hasTimeoutMessage(stderr: string): boolean {
 }
 
 /**
- * Tail-preserving append: keep the newest `MAX_ACCUMULATED_BYTES` characters.
+ * Tail-preserving append: keep the newest `MAX_ACCUMULATED_CHARS` characters.
  * Drops from the start so that completion markers at the end are retained.
  *
  * Note: cap is character-based (UTF-16 code units), not byte-based.
@@ -119,8 +122,8 @@ function hasTimeoutMessage(stderr: string): boolean {
  */
 function cappedAppend(existing: string, chunk: string): string {
     const combined = existing + chunk;
-    if (combined.length <= MAX_ACCUMULATED_BYTES) return combined;
-    return combined.slice(combined.length - MAX_ACCUMULATED_BYTES);
+    if (combined.length <= MAX_ACCUMULATED_CHARS) return combined;
+    return combined.slice(combined.length - MAX_ACCUMULATED_CHARS);
 }
 
 /** Clamp timeout to the safe maximum (1s below host cap). */
