@@ -50,7 +50,7 @@ const _messageListeners = [];
 if (window.twopanez) {
     window.twopanez.onMessage((data) => {
         if (isShellChunk(data)) {
-            for (const fn of _shellListeners) {
+            for (const fn of [..._shellListeners]) {
                 try { fn(data); } catch (e) { console.error('[yt-dlp bridge] shell listener error:', e); }
             }
             return;
@@ -67,7 +67,7 @@ if (window.twopanez) {
             return;
         }
 
-        for (const fn of _messageListeners) {
+        for (const fn of [..._messageListeners]) {
             try { fn(data); } catch (e) { console.error('[yt-dlp bridge] message listener error:', e); }
         }
     });

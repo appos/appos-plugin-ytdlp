@@ -218,6 +218,10 @@ body {
 
 .yt-degraded-banner__content { flex: 1; }
 
+.yt-degraded-banner__hints {
+    margin-block-start: 4px;
+}
+
 .yt-degraded-banner__actions {
     display: flex;
     gap: 8px;

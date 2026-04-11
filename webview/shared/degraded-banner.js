@@ -74,7 +74,7 @@ export function renderDegradedBanner(container, statuses, { onRecheck }) {
     const hints = missing.filter((d) => d.hint).map((d) => d.hint);
     if (hints.length > 0) {
         const p = document.createElement('p');
-        p.style.marginBlockStart = '4px';
+        p.className = 'yt-degraded-banner__hints';
         hints.forEach((hint, i) => {
             if (i > 0) p.appendChild(document.createElement('br'));
             p.appendChild(document.createTextNode(hint));
