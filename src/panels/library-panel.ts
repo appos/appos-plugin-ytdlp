@@ -167,14 +167,21 @@ export async function registerLibraryPanel(
             // Rebuild EnqueueOptions from the persisted QueueRequestSnapshot.
             // Honors the exact format, quality, template, proxy, and args
             // the user originally chose -- NOT current settings defaults.
-            const ids = await downloader.enqueueAndProcess(entry.sourceUrl, {
-                format: entry.request.format,
-                quality: entry.request.quality,
-                outputDir: entry.request.outputDir,
-                filenameTemplate: entry.request.filenameTemplate,
-                proxyUrl: entry.request.proxyUrl,
-                advancedArgs: entry.request.advancedArgs,
-            });
+            let ids: string[];
+            try {
+                ids = await downloader.enqueueAndProcess(entry.sourceUrl, {
+                    format: entry.request.format,
+                    quality: entry.request.quality,
+                    outputDir: entry.request.outputDir,
+                    filenameTemplate: entry.request.filenameTemplate,
+                    proxyUrl: entry.request.proxyUrl,
+                    advancedArgs: entry.request.advancedArgs,
+                });
+            } catch (err) {
+                const errMsg = err instanceof Error ? err.message : 'Unknown error';
+                ctx.feedback.toast(`Re-download failed: ${errMsg}`, { kind: 'error' });
+                return;
+            }
 
             if (ids.length === 0) {
                 ctx.feedback.toast('Failed to re-enqueue download', { kind: 'error' });

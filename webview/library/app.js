@@ -403,41 +403,6 @@ function createGridCard(item) {
     return card;
 }
 
-/**
- * Update an existing grid card in place with new item data.
- * Updates text content and favorite state without recreating
- * the DOM tree, preserving thumbnail load state and focus.
- *
- * @param {object} item
- * @param {HTMLElement} existing
- * @returns {HTMLElement}
- */
-function updateGridCard(item, existing) {
-    // Update title
-    const titleEl = existing.querySelector('.yt-lib-card__title');
-    if (titleEl) titleEl.textContent = item.title || 'Untitled';
-
-    // Update favorite button
-    const favBtn = existing.querySelector('.yt-lib-card__fav');
-    if (favBtn) {
-        favBtn.className = 'yt-lib-card__fav' + (item.favorite ? ' yt-lib-card__fav--active' : '');
-        favBtn.textContent = item.favorite ? '\u2605' : '\u2606';
-        favBtn.setAttribute('aria-label', item.favorite ? 'Remove from favorites' : 'Add to favorites');
-    }
-
-    // Recreate context menu so toggle-favorite label stays current
-    const oldMenu = existing.querySelector('.yt-ctx-menu');
-    if (oldMenu) {
-        const newMenu = createContextMenu(item);
-        oldMenu.replaceWith(newMenu);
-    }
-
-    // Update aria-label on card
-    existing.setAttribute('aria-label', item.title || 'Library item');
-
-    return existing;
-}
-
 // ── List row rendering ────────────────────────────────────────────
 
 /**
@@ -527,51 +492,6 @@ function createListRow(item) {
     return row;
 }
 
-/**
- * Update an existing list row in place with new item data.
- * Updates text content and favorite state without recreating
- * the DOM tree, preserving thumbnail load state and focus.
- *
- * @param {object} item
- * @param {HTMLElement} existing
- * @returns {HTMLElement}
- */
-function updateListRow(item, existing) {
-    // Update title
-    const titleEl = existing.querySelector('.yt-lib-row__title');
-    if (titleEl) titleEl.textContent = item.title || 'Untitled';
-
-    // Update meta line
-    const metaEl = existing.querySelector('.yt-lib-row__meta');
-    if (metaEl) {
-        const parts = [];
-        if (item.uploader) parts.push(item.uploader);
-        if (item.fileSize) parts.push(formatSize(item.fileSize));
-        if (item.downloadedAt) parts.push(formatDate(item.downloadedAt));
-        metaEl.textContent = parts.join(' \u00B7 ');
-    }
-
-    // Update favorite button
-    const favBtn = existing.querySelector('.yt-lib-card__fav');
-    if (favBtn) {
-        favBtn.className = 'yt-lib-card__fav' + (item.favorite ? ' yt-lib-card__fav--active' : '');
-        favBtn.textContent = item.favorite ? '\u2605' : '\u2606';
-        favBtn.setAttribute('aria-label', item.favorite ? 'Remove from favorites' : 'Add to favorites');
-    }
-
-    // Recreate context menu so toggle-favorite label stays current
-    const oldMenu = existing.querySelector('.yt-ctx-menu');
-    if (oldMenu) {
-        const newMenu = createContextMenu(item);
-        oldMenu.replaceWith(newMenu);
-    }
-
-    // Update aria-label on row
-    existing.setAttribute('aria-label', item.title || 'Library item');
-
-    return existing;
-}
-
 // ── Render ────────────────────────────────────────────────────────
 
 /** Track scroll listener for virtualization teardown */
@@ -589,8 +509,15 @@ const LIST_ROW_HEIGHT = 49;
  * sizes. <style> elements are permitted under standard CSP -- the
  * restriction is on inline style= attributes on HTML elements, not
  * on <style> blocks in <head>.
+ *
+ * A one-time probe at first use verifies that dynamic <style> rules
+ * actually apply. If CSP or the host blocks them, `canUseStyleEl` is
+ * set to false and the windowed path falls back to non-windowed keyed
+ * rendering with content-visibility: auto.
  */
 let spacerStyleEl = null;
+let canUseStyleEl = true;
+let styleProbed = false;
 
 function getSpacerStyleEl() {
     if (!spacerStyleEl) {
@@ -598,6 +525,29 @@ function getSpacerStyleEl() {
         spacerStyleEl.id = 'yt-spacer-styles';
         document.head.appendChild(spacerStyleEl);
     }
+
+    // One-time probe: verify that writing rules to the <style> element
+    // actually works. If CSP blocks it, fall back gracefully.
+    if (!styleProbed) {
+        styleProbed = true;
+        try {
+            spacerStyleEl.textContent = '.yt-spacer-probe{block-size:1px}';
+            const probe = document.createElement('div');
+            probe.className = 'yt-spacer-probe';
+            document.body.appendChild(probe);
+            const h = probe.getBoundingClientRect().height;
+            probe.remove();
+            spacerStyleEl.textContent = '';
+            if (h < 1) {
+                canUseStyleEl = false;
+                console.warn('[yt-dlp] Dynamic <style> rules blocked — falling back to non-windowed list');
+            }
+        } catch {
+            canUseStyleEl = false;
+            console.warn('[yt-dlp] Dynamic <style> probe failed — falling back to non-windowed list');
+        }
+    }
+
     return spacerStyleEl;
 }
 
@@ -644,8 +594,16 @@ function renderWithReset() {
 }
 
 /**
- * Render grid view using keyed renderList for in-place updates.
+ * Render grid view using keyed renderList for add/remove/reorder diffing.
  * Cards use CSS `content-visibility: auto` for soft virtualization.
+ *
+ * Always creates fresh cards rather than partial in-place updates, because
+ * library entries have many display fields (thumbnail, duration, title,
+ * uploader, metadata) and partial reconciliation risks leaving stale data.
+ * renderList handles keyed add/remove/reorder efficiently; the per-item
+ * cost of recreating a card is low (no network requests -- thumbnails
+ * reload from cache on re-render).
+ *
  * @param {Array<object>} filtered
  */
 function renderGrid(filtered) {
@@ -653,40 +611,37 @@ function renderGrid(filtered) {
 
     renderList(container, filtered, {
         getKey: (item) => item.id,
-        render: (item, existing) => {
-            // Only reuse if the existing element is a grid card (not a list row
-            // left over from a view toggle).
-            if (existing && existing.classList.contains('yt-lib-card')) {
-                return updateGridCard(item, existing);
-            }
-            return createGridCard(item);
-        },
+        render: (item, _existing) => createGridCard(item),
     });
 }
 
 /**
  * Render list view. Uses keyed renderList for small lists; switches
  * to windowed virtualization above VIRTUAL_THRESHOLD items.
+ *
+ * Like renderGrid, always creates fresh rows to ensure full
+ * reconciliation of all displayed fields.
+ *
  * @param {Array<object>} filtered
  */
 function renderListMode(filtered) {
     container.className = 'yt-library-container yt-library-container--list';
 
-    if (filtered.length > VIRTUAL_THRESHOLD) {
+    // Probe the dynamic <style> element on first use (idempotent).
+    // If it's blocked, canUseStyleEl will be set to false.
+    if (!styleProbed) getSpacerStyleEl();
+
+    if (filtered.length > VIRTUAL_THRESHOLD && canUseStyleEl) {
         renderVirtualList(filtered);
         return;
     }
 
+    // Non-windowed keyed render (for small lists, or as fallback when
+    // dynamic <style> rules are blocked by CSP). Rows use CSS
+    // content-visibility: auto for soft virtualization.
     renderList(container, filtered, {
         getKey: (item) => item.id,
-        render: (item, existing) => {
-            // Only reuse if the existing element is a list row (not a grid card
-            // left over from a view toggle).
-            if (existing && existing.classList.contains('yt-lib-row')) {
-                return updateListRow(item, existing);
-            }
-            return createListRow(item);
-        },
+        render: (item, _existing) => createListRow(item),
     });
 }
 
