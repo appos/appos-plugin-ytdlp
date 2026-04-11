@@ -14,10 +14,15 @@
  * library.
  *
  * Favorites and Recent use **Branch A (closures)**: `evaluate` closures
- * capture module-level `Map`/`Set` lookups that are rebuilt on every state
+ * capture registration-scoped lookup tables that are rebuilt on every state
  * change via `subscribe()`. This works because the host invokes `evaluate`
  * in the plugin's own JS context (same JSC isolate). No file annotation
  * API is needed.
+ *
+ * The Recent filter stores `downloadedAt` timestamps (not a precomputed
+ * boolean set) so that `evaluate` compares against `Date.now()` at call
+ * time. This ensures entries naturally expire without requiring a state
+ * mutation to trigger a rebuild.
  *
  * The host automatically prefixes filter IDs with `{pluginId}.filter.` —
  * the `id` field here is the short suffix only.
@@ -27,6 +32,10 @@
  * down the state subscription so stale rebuilds stop, and sets a disposed
  * flag so any in-flight `evaluate` calls that arrive after teardown return
  * `false` safely.
+ *
+ * All mutable state (lookup tables, disposed flag) is scoped to each
+ * `registerSmartFolders` invocation so multiple calls (e.g. reactivation)
+ * cannot interfere with each other.
  *
  * @module smart-folders/filters
  */
@@ -55,48 +64,59 @@ const AUDIO_EXTS = new Set([
 /** Duration in milliseconds defining "recent" downloads (7 days). */
 const RECENT_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
-// ── Closure-based lookup tables ───────────────────────────────────────
-// Rebuilt on every state mutation via `subscribe()`. Using Map/Set gives
-// O(1) per-file evaluation — critical because the host may invoke
-// `evaluate` on hundreds of files in a single scan.
-
-let favoritesByUrl = new Map<string, boolean>();
-let recentUrls = new Set<string>();
-let disposed = false;
-
-/**
- * Rebuild the favorites and recent lookup tables from current library state.
- */
-function rebuildLookups(): void {
-    if (disposed) return;
-
-    const lib = getLibrary();
-    const cutoff = Date.now() - RECENT_WINDOW_MS;
-
-    const nextFavorites = new Map<string, boolean>();
-    const nextRecent = new Set<string>();
-
-    for (const entry of lib) {
-        nextFavorites.set(entry.fileUrl, entry.favorite);
-        if (new Date(entry.downloadedAt).getTime() > cutoff) {
-            nextRecent.add(entry.fileUrl);
-        }
-    }
-
-    favoritesByUrl = nextFavorites;
-    recentUrls = nextRecent;
-}
-
 // ── Public API ────────────────────────────────────────────────────────
 
 /**
  * Register all smart folder filter types with the host.
  *
+ * All mutable state (lookup tables, disposed flag) is scoped to this
+ * invocation so multiple registrations do not interfere.
+ *
  * @param ctx - The plugin context provided by the host.
  * @returns A disposer function that tears down the state subscription.
  */
 export async function registerSmartFolders(ctx: PluginContext): Promise<() => void> {
-    disposed = false;
+    // ── Registration-scoped state ─────────────────────────────────────
+    // Isolated per invocation so reactivation or hot-reload cannot
+    // corrupt a previous registration's lookups or disposed flag.
+
+    /** URL → favorite boolean. Rebuilt on every state mutation. */
+    let favoritesByUrl = new Map<string, boolean>();
+
+    /**
+     * URL → downloadedAt epoch (ms). Timestamps are stored instead of a
+     * precomputed Set so that `evaluate` can compare against `Date.now()`
+     * at call time — entries expire naturally without needing a state
+     * mutation to trigger a rebuild.
+     */
+    let recentByUrl = new Map<string, number>();
+
+    let disposed = false;
+
+    /**
+     * Rebuild the favorites and recent lookup tables from current
+     * library state. O(n) over the library, called on every state
+     * mutation via `subscribe()`.
+     */
+    function rebuildLookups(): void {
+        if (disposed) return;
+
+        const lib = getLibrary();
+
+        const nextFavorites = new Map<string, boolean>();
+        const nextRecent = new Map<string, number>();
+
+        for (const entry of lib) {
+            nextFavorites.set(entry.fileUrl, entry.favorite);
+            const ts = new Date(entry.downloadedAt).getTime();
+            if (!Number.isNaN(ts)) {
+                nextRecent.set(entry.fileUrl, ts);
+            }
+        }
+
+        favoritesByUrl = nextFavorites;
+        recentByUrl = nextRecent;
+    }
 
     // Build initial lookup tables before registration so the first
     // evaluate calls have data.
@@ -105,49 +125,62 @@ export async function registerSmartFolders(ctx: PluginContext): Promise<() => vo
     // Subscribe to state changes so lookup tables stay current.
     const unsubState = subscribe(rebuildLookups);
 
-    // Register all four filter types in parallel.
-    await Promise.all([
-        ctx.smartFolders.registerFilterType({
-            id: 'videos',
-            displayName: 'yt-dlp Videos',
-            evaluate: ({ url }) => {
-                if (disposed) return false;
-                const ext = fileExtension(url);
-                return ext !== null && VIDEO_EXTS.has(ext);
-            },
-        }),
-        ctx.smartFolders.registerFilterType({
-            id: 'audio',
-            displayName: 'yt-dlp Audio',
-            evaluate: ({ url }) => {
-                if (disposed) return false;
-                const ext = fileExtension(url);
-                return ext !== null && AUDIO_EXTS.has(ext);
-            },
-        }),
-        ctx.smartFolders.registerFilterType({
-            id: 'favorites',
-            displayName: 'yt-dlp Favorites',
-            evaluate: ({ url }) => {
-                if (disposed) return false;
-                return favoritesByUrl.get(url) === true;
-            },
-        }),
-        ctx.smartFolders.registerFilterType({
-            id: 'recent',
-            displayName: 'yt-dlp Recent (7 days)',
-            evaluate: ({ url }) => {
-                if (disposed) return false;
-                return recentUrls.has(url);
-            },
-        }),
-    ]);
+    // Register all four filter types in parallel. Wrapped in try/catch
+    // so a partial failure cleans up the subscription and lookup tables
+    // instead of leaking them.
+    try {
+        await Promise.all([
+            ctx.smartFolders.registerFilterType({
+                id: 'videos',
+                displayName: 'yt-dlp Videos',
+                evaluate: ({ url }) => {
+                    if (disposed) return false;
+                    const ext = fileExtension(url);
+                    return ext !== null && VIDEO_EXTS.has(ext);
+                },
+            }),
+            ctx.smartFolders.registerFilterType({
+                id: 'audio',
+                displayName: 'yt-dlp Audio',
+                evaluate: ({ url }) => {
+                    if (disposed) return false;
+                    const ext = fileExtension(url);
+                    return ext !== null && AUDIO_EXTS.has(ext);
+                },
+            }),
+            ctx.smartFolders.registerFilterType({
+                id: 'favorites',
+                displayName: 'yt-dlp Favorites',
+                evaluate: ({ url }) => {
+                    if (disposed) return false;
+                    return favoritesByUrl.get(url) === true;
+                },
+            }),
+            ctx.smartFolders.registerFilterType({
+                id: 'recent',
+                displayName: 'yt-dlp Recent (7 days)',
+                evaluate: ({ url }) => {
+                    if (disposed) return false;
+                    const ts = recentByUrl.get(url);
+                    return ts !== undefined && (Date.now() - ts) <= RECENT_WINDOW_MS;
+                },
+            }),
+        ]);
+    } catch (err) {
+        // Clean up on partial registration failure so the subscription
+        // and lookup tables do not leak.
+        disposed = true;
+        unsubState();
+        favoritesByUrl = new Map();
+        recentByUrl = new Map();
+        throw err;
+    }
 
     return () => {
         disposed = true;
         unsubState();
         // Clear lookup tables to release references.
         favoritesByUrl = new Map();
-        recentUrls = new Set();
+        recentByUrl = new Map();
     };
 }
