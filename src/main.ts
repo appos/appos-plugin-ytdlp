@@ -19,6 +19,12 @@
 import type { PluginContext } from '@appos.space/plugin-types';
 
 import { initState } from './core/state';
+import { initPaths, validateOutputDir } from './core/paths';
+import {
+    initDownloader,
+    setDownloadPanelOpen,
+    resumeInterruptedQueue,
+} from './services/downloader';
 import { registerWorkspaceTemplate } from './workspace/template';
 import { registerMenuBar } from './menubar/menubar';
 import { registerSmartFolders } from './smart-folders/filters';
@@ -37,7 +43,13 @@ import { registerSmartFolders } from './smart-folders/filters';
     // 1. Initialize state from cache
     await initState(ctx);
 
-    // 2. Check output directory configuration
+    // 2. Initialize path helpers (must precede any validateOutputDir / ensureOutputDir)
+    await initPaths(ctx);
+
+    // 3. Initialize downloader service
+    initDownloader(ctx);
+
+    // 4. Check output directory configuration
     let outputDir = (ctx.settings.get('outputDir') as string | null)?.trim() || '';
 
     // Migrate from legacy key if current is empty
@@ -48,35 +60,46 @@ import { registerSmartFolders } from './smart-folders/filters';
         }
     }
 
-    // Validate: must be an absolute path (no ~ prefix, no relative paths)
-    const isValidAbsolutePath = outputDir.startsWith('/');
-    if (isValidAbsolutePath) {
-        ctx.settings.set('outputDir', outputDir);
-    } else {
-        // Clear any invalid value so the user is prompted
-        if (outputDir) {
-            ctx.settings.set('outputDir', '');
-        }
+    // Validate using the shared path validation — supports ~/... and absolute paths
+    const dirResult = validateOutputDir(outputDir);
+    if (dirResult.ok) {
+        // Persist the resolved absolute path so downstream code never sees raw ~
+        ctx.settings.set('outputDir', dirResult.resolved);
+    } else if (outputDir) {
+        // Had a value but it was invalid — clear and prompt
+        ctx.settings.set('outputDir', '');
         await ctx.feedback.toast(
-            'Please set your download directory (absolute path) in plugin settings before downloading.',
+            'Download directory is invalid \u2014 please set an absolute path in plugin settings.',
+            { kind: 'warning' },
+        );
+        ctx.settings.openUI();
+    } else {
+        // No value at all — prompt
+        await ctx.feedback.toast(
+            'Please set your download directory in plugin settings before downloading.',
             { kind: 'warning' },
         );
         ctx.settings.openUI();
     }
 
-    // 3. Register workspace template
+    // 5. Mark download panel as open (v1 has no panel-close signal)
+    setDownloadPanelOpen(true);
+
+    // 6. Register workspace template
     await registerWorkspaceTemplate(ctx);
 
-    // 4. Register menubar item
+    // 7. Register menubar item
     await registerMenuBar(ctx);
 
-    // 5. Register smart folder filters
+    // 8. Register smart folder filters
     await registerSmartFolders(ctx);
+
+    // 9. Resume any downloads interrupted by a previous session
+    await resumeInterruptedQueue();
 
     // TODO: Register keyboard shortcuts (fn-2.16)
     // TODO: Register context menu items (fn-2.16)
-    // TODO: Subscribe to dependency status changes (fn-2.3)
-    // TODO: Resume interrupted downloads from persisted queue (fn-2.8)
+    // TODO: Subscribe to dependency status changes (fn-2.16)
 };
 
 /**
