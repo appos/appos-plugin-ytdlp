@@ -1023,13 +1023,25 @@ async function runOne(entry: QueueEntry): Promise<void> {
 
         // ── Archive-skip handling ─────────────────────────────────────
         // When yt-dlp reports the file is already in the download archive,
-        // do NOT create a duplicate library entry. Instead, check if the
-        // file already exists in the library by sourceUrl and mark complete
-        // with a reference to the existing entry.
+        // do NOT create a duplicate library entry. Prefer matching by
+        // filePath (exact artifact) when available; fall back to sourceUrl
+        // only when it is unique in the library to avoid ambiguous matches.
         if (alreadyInArchive) {
-            const existingLib = state.getLibrary().find(
-                (l) => l.sourceUrl === entry.url,
-            );
+            const lib = state.getLibrary();
+
+            // Prefer exact file path match when we have a concrete path
+            let existingLib = finalFilePath
+                ? lib.find((l) => l.filePath === finalFilePath)
+                : undefined;
+
+            // Fall back to sourceUrl match only when unambiguous
+            if (!existingLib) {
+                const urlMatches = lib.filter((l) => l.sourceUrl === entry.url);
+                if (urlMatches.length === 1) {
+                    existingLib = urlMatches[0];
+                }
+                // If multiple matches, do not auto-link (ambiguous)
+            }
 
             if (existingLib) {
                 // Already in library — mark queue entry complete, link to existing

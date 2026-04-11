@@ -136,7 +136,7 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
     ]);
 
     const rawQueueArr = Array.isArray(rawQueue) ? (rawQueue as QueueEntry[]) : [];
-    library = Array.isArray(rawLibrary) ? (rawLibrary as LibraryEntry[]) : [];
+    const rawLibraryArr = Array.isArray(rawLibrary) ? (rawLibrary as LibraryEntry[]) : [];
     history = Array.isArray(rawHistory) ? (rawHistory as string[]) : [];
 
     // Migrate: drop stale queue entries that lack a valid `request` snapshot.
@@ -163,6 +163,44 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
         );
     }
     queue = validEntries;
+
+    // Migrate: drop stale library entries that lack required fields.
+    // The rewritten downloader's archive-skip reconciliation reads
+    // filePath, fileUrl, and sourceUrl — legacy rows missing these
+    // fields would produce undefined references at runtime.
+    const validLibEntries: LibraryEntry[] = [];
+    let droppedLibCount = 0;
+    for (const entry of rawLibraryArr) {
+        if (
+            entry &&
+            typeof entry === 'object' &&
+            typeof entry.id === 'string' &&
+            typeof entry.filePath === 'string' &&
+            typeof entry.fileUrl === 'string' &&
+            typeof entry.sourceUrl === 'string'
+        ) {
+            // Backfill request snapshot if missing (legacy entries)
+            if (!entry.request || typeof entry.request !== 'object') {
+                (entry as LibraryEntry).request = {
+                    format: 'best',
+                    quality: 'best',
+                    outputDir: '',
+                    filenameTemplate: '%(title)s.%(ext)s',
+                    archivePath: '',
+                    tempDir: '',
+                };
+            }
+            validLibEntries.push(entry);
+        } else {
+            droppedLibCount++;
+        }
+    }
+    if (droppedLibCount > 0) {
+        console.warn(
+            `[yt-dlp] Dropped ${droppedLibCount} stale library entries missing required fields`,
+        );
+    }
+    library = validLibEntries;
 
     // Transition any in-flight downloads to paused for restart recovery
     for (const entry of queue) {

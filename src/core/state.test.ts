@@ -137,10 +137,10 @@ function makeQueueFields(url: string): any {
     await testAsync('initState loads three mutable shards in parallel (initialized is lazy)', async () => {
         const ctx = createMockCtx({
             'ytdlp:queue': [
-                { id: 'q1', url: 'https://example.com', status: 'queued', progress: 0 },
+                { id: 'q1', url: 'https://example.com', status: 'queued', progress: 0, request: { format: 'best', quality: 'best', outputDir: '/tmp', filenameTemplate: '%(title)s.%(ext)s', archivePath: '/tmp/.ytdlp-archive', tempDir: '/tmp/.ytdlp-temp' } },
             ],
             'ytdlp:library': [
-                { id: 'l1', sourceUrl: 'https://example.com', title: 'Test', favorite: false },
+                { id: 'l1', sourceUrl: 'https://example.com', fileUrl: 'file:///tmp/test.mp4', filePath: '/tmp/test.mp4', title: 'Test', favorite: false },
             ],
             'ytdlp:history': ['https://example.com'],
         });
@@ -149,17 +149,20 @@ function makeQueueFields(url: string): any {
 
         assert.equal(getQueue().length, 1);
         assert.equal(getLibrary().length, 1);
+        // Library entries missing 'request' get it backfilled
+        assert.ok(getLibrary()[0].request != null, 'library entry has backfilled request');
         assert.equal(getState().history.length, 1);
     });
 
     // ── Test: downloading entries transition to paused on load ─────
 
     await testAsync('downloading entries transition to paused on load', async () => {
+        const reqSnap = { format: 'best', quality: 'best', outputDir: '/tmp', filenameTemplate: '%(title)s.%(ext)s', archivePath: '/tmp/.ytdlp-archive', tempDir: '/tmp/.ytdlp-temp' };
         const ctx = createMockCtx({
             'ytdlp:queue': [
-                { id: 'q1', url: 'https://a.com', status: 'downloading', progress: 50 },
-                { id: 'q2', url: 'https://b.com', status: 'queued', progress: 0 },
-                { id: 'q3', url: 'https://c.com', status: 'downloading', progress: 75 },
+                { id: 'q1', url: 'https://a.com', status: 'downloading', progress: 50, request: reqSnap },
+                { id: 'q2', url: 'https://b.com', status: 'queued', progress: 0, request: reqSnap },
+                { id: 'q3', url: 'https://c.com', status: 'downloading', progress: 75, request: reqSnap },
             ],
         });
 
@@ -169,6 +172,40 @@ function makeQueueFields(url: string): any {
         assert.equal(q[0].status, 'paused');
         assert.equal(q[1].status, 'queued');
         assert.equal(q[2].status, 'paused');
+    });
+
+    // ── Test: stale queue entries without request are dropped ─────
+
+    await testAsync('stale queue entries missing request snapshot are dropped on load', async () => {
+        const ctx = createMockCtx({
+            'ytdlp:queue': [
+                { id: 'old1', url: 'https://old.com', status: 'queued', progress: 0 },
+                { id: 'new1', url: 'https://new.com', status: 'queued', progress: 0, request: { format: 'best', quality: 'best', outputDir: '/tmp', filenameTemplate: '%(title)s.%(ext)s', archivePath: '/tmp/.ytdlp-archive', tempDir: '/tmp/.ytdlp-temp' } },
+            ],
+        });
+
+        await initState(ctx);
+
+        const q = getQueue();
+        assert.equal(q.length, 1, 'only valid entry survives migration');
+        assert.equal(q[0].id, 'new1');
+    });
+
+    // ── Test: stale library entries missing required fields are dropped ─
+
+    await testAsync('stale library entries missing filePath/fileUrl/sourceUrl are dropped', async () => {
+        const ctx = createMockCtx({
+            'ytdlp:library': [
+                { id: 'old-lib', title: 'No paths' },
+                { id: 'good-lib', sourceUrl: 'https://example.com', fileUrl: 'file:///tmp/test.mp4', filePath: '/tmp/test.mp4', title: 'Good', favorite: false },
+            ],
+        });
+
+        await initState(ctx);
+
+        const lib = getLibrary();
+        assert.equal(lib.length, 1, 'only valid library entry survives');
+        assert.equal(lib[0].id, 'good-lib');
     });
 
     // ── Test: enqueue appends and notifies subscribers ─────────────
