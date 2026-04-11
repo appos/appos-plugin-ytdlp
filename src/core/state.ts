@@ -1,27 +1,400 @@
-// STUB — replaced by fn-2.4
 /**
- * Central state management for the yt-dlp plugin.
- * Uses Cache API for persistence with pub/sub for reactive updates.
+ * Central state manager for the yt-dlp plugin.
+ *
+ * Persistence uses the Cache API with four sharded keys, each backed by
+ * its own debounced writer (500 ms). The pub/sub layer notifies in-process
+ * subscribers on every mutation and fans out `state-update` messages to
+ * all registered WebView panels.
+ *
+ * Shard layout:
+ *   `ytdlp:queue`       — QueueEntry[]
+ *   `ytdlp:library`     — LibraryEntry[]
+ *   `ytdlp:history`     — string[] (recently-used URLs, capped at 100)
+ *   `ytdlp:initialized` — boolean  (first-run gate)
+ *
+ * @module state
  */
 
-import type { PluginContext } from '@appos.space/plugin-types';
+import type { PluginContext, DependencyStatus } from '@appos.space/plugin-types';
+import type {
+    QueueEntry,
+    LibraryEntry,
+    PluginState,
+    SettingsSnapshot,
+} from '../types/plugin-state';
+import type { PanelOutboundMessage } from '../types/webview-messages';
+import { debounce } from '@appos.space/plugin-utils';
+import { generateId } from '@appos.space/plugin-utils';
 
-/** Initialize state from cache. */
-export async function initState(_ctx: PluginContext): Promise<void> {
-    // stub
+// ── Constants ──────────────────────────────────────────────────────
+
+const SHARD_QUEUE = 'ytdlp:queue';
+const SHARD_LIBRARY = 'ytdlp:library';
+const SHARD_HISTORY = 'ytdlp:history';
+const SHARD_INIT = 'ytdlp:initialized';
+
+const HISTORY_CAP = 100;
+const DEBOUNCE_MS = 500;
+
+// ── Module-level state ─────────────────────────────────────────────
+
+type Listener = () => void;
+
+let ctx: PluginContext | null = null;
+let queue: QueueEntry[] = [];
+let library: LibraryEntry[] = [];
+let history: string[] = [];
+let dependencyStatuses: DependencyStatus[] = [];
+const subscribers = new Set<Listener>();
+const panelIds = new Set<string>();
+
+// Debounced writer references — assigned during initState.
+let persistQueue: (() => void) | null = null;
+let persistLibrary: (() => void) | null = null;
+let persistHistory: (() => void) | null = null;
+
+// Direct (non-debounced) writer references for flushPersistedState.
+let writeQueue: (() => Promise<true>) | null = null;
+let writeLibrary: (() => Promise<true>) | null = null;
+let writeHistory: (() => Promise<true>) | null = null;
+
+// ── Internal helpers ───────────────────────────────────────────────
+
+/** Notify all subscribers that state changed. */
+function notify(): void {
+    for (const listener of subscribers) {
+        try {
+            listener();
+        } catch (err) {
+            console.error('[yt-dlp] Subscriber threw:', err);
+        }
+    }
 }
 
-/** Get the current download queue. */
-export function getQueue(): unknown[] {
-    return [];
+/**
+ * Check whether `setTimeout` is available in this runtime.
+ * The debounce utility from plugin-utils relies on `setTimeout`.
+ */
+function hasTimers(): boolean {
+    return typeof setTimeout === 'function';
 }
 
-/** Get the library entries. */
-export function getLibrary(): unknown[] {
-    return [];
+// ── Public API ─────────────────────────────────────────────────────
+
+/**
+ * Initialise state from the Cache API.
+ *
+ * Loads all four shards in parallel, transitions any `downloading`
+ * entries to `paused` (so `resumeInterruptedQueue` can re-enqueue them),
+ * and wires debounced writers.
+ *
+ * @param pluginCtx - The plugin context provided by the host.
+ */
+export async function initState(pluginCtx: PluginContext): Promise<void> {
+    ctx = pluginCtx;
+
+    // Load all shards in parallel
+    const [rawQueue, rawLibrary, rawHistory] = await Promise.all([
+        ctx.cache.get(SHARD_QUEUE),
+        ctx.cache.get(SHARD_LIBRARY),
+        ctx.cache.get(SHARD_HISTORY),
+    ]);
+
+    queue = Array.isArray(rawQueue) ? (rawQueue as QueueEntry[]) : [];
+    library = Array.isArray(rawLibrary) ? (rawLibrary as LibraryEntry[]) : [];
+    history = Array.isArray(rawHistory) ? (rawHistory as string[]) : [];
+
+    // Transition any in-flight downloads to paused for restart recovery
+    for (const entry of queue) {
+        if (entry.status === 'downloading') {
+            entry.status = 'paused';
+        }
+    }
+
+    // Wire writers
+    writeQueue = () => ctx!.cache.set(SHARD_QUEUE, queue, { persist: true });
+    writeLibrary = () => ctx!.cache.set(SHARD_LIBRARY, library, { persist: true });
+    writeHistory = () => ctx!.cache.set(SHARD_HISTORY, history, { persist: true });
+
+    if (hasTimers()) {
+        persistQueue = debounce(() => { writeQueue!(); }, DEBOUNCE_MS);
+        persistLibrary = debounce(() => { writeLibrary!(); }, DEBOUNCE_MS);
+        persistHistory = debounce(() => { writeHistory!(); }, DEBOUNCE_MS);
+    } else {
+        console.warn('[yt-dlp] setTimeout unavailable — using synchronous cache writes');
+        persistQueue = () => { writeQueue!(); };
+        persistLibrary = () => { writeLibrary!(); };
+        persistHistory = () => { writeHistory!(); };
+    }
+
+    // Persist the paused transitions if any occurred
+    if (queue.some((e) => e.status === 'paused')) {
+        persistQueue();
+    }
 }
 
-/** Get a snapshot of user settings. */
-export function getSettingsSnapshot(): Record<string, unknown> {
-    return {};
+/**
+ * Returns the full plugin state as a readonly snapshot.
+ */
+export function getState(): Readonly<PluginState> {
+    return { queue, library, history };
+}
+
+/**
+ * Returns the current download queue.
+ */
+export function getQueue(): readonly QueueEntry[] {
+    return queue;
+}
+
+/**
+ * Returns the current library entries.
+ */
+export function getLibrary(): readonly LibraryEntry[] {
+    return library;
+}
+
+/**
+ * Add a new entry to the download queue.
+ *
+ * Generates a unique ID, appends the entry, persists, and notifies.
+ *
+ * @param entry - Queue entry fields without the `id`.
+ * @returns The generated entry ID.
+ */
+export function enqueue(entry: Omit<QueueEntry, 'id'>): string {
+    const id = generateId();
+    queue.push({ ...entry, id });
+    persistQueue?.();
+    notify();
+    return id;
+}
+
+/**
+ * Patch fields on an existing queue entry.
+ *
+ * @param id    - The entry ID to update.
+ * @param patch - Partial fields to merge.
+ */
+export function updateQueueEntry(id: string, patch: Partial<QueueEntry>): void {
+    const entry = queue.find((e) => e.id === id);
+    if (!entry) return;
+    Object.assign(entry, patch);
+    persistQueue?.();
+    notify();
+}
+
+/**
+ * Remove an entry from the download queue by ID.
+ *
+ * @param id - The entry ID to remove.
+ */
+export function removeQueueEntry(id: string): void {
+    const idx = queue.findIndex((e) => e.id === id);
+    if (idx === -1) return;
+    queue.splice(idx, 1);
+    persistQueue?.();
+    notify();
+}
+
+/**
+ * Add a completed download to the library.
+ *
+ * @param entry - The library entry to add.
+ */
+export function addToLibrary(entry: LibraryEntry): void {
+    library.push(entry);
+    persistLibrary?.();
+    notify();
+}
+
+/**
+ * Remove a library entry by ID.
+ *
+ * @param id - The library entry ID to remove.
+ */
+export function removeFromLibrary(id: string): void {
+    const idx = library.findIndex((e) => e.id === id);
+    if (idx === -1) return;
+    library.splice(idx, 1);
+    persistLibrary?.();
+    notify();
+}
+
+/**
+ * Toggle the `favorite` flag on a library entry.
+ *
+ * Branch A: no annotation hooks (closures work, no SDK API needed).
+ *
+ * @param id - The library entry ID.
+ * @returns The new `favorite` value, or `false` if entry not found.
+ */
+export function toggleFavorite(id: string): boolean {
+    const entry = library.find((e) => e.id === id);
+    if (!entry) return false;
+    entry.favorite = !entry.favorite;
+    persistLibrary?.();
+    notify();
+    return entry.favorite;
+}
+
+/**
+ * Add a URL to the recently-used history.
+ *
+ * Prepends, deduplicates, and caps at 100 entries.
+ *
+ * @param url - The URL to record.
+ */
+export function addToHistory(url: string): void {
+    // Remove duplicates first, then prepend
+    history = [url, ...history.filter((u) => u !== url)].slice(0, HISTORY_CAP);
+    persistHistory?.();
+    notify();
+}
+
+/**
+ * Subscribe to state changes.
+ *
+ * @param listener - Callback invoked on every state mutation.
+ * @returns An unsubscribe function.
+ */
+export function subscribe(listener: () => void): () => void {
+    subscribers.add(listener);
+    return () => { subscribers.delete(listener); };
+}
+
+/**
+ * Register a WebView panel ID for state broadcasts.
+ *
+ * `postToWebPanel` fans out by panelId — no instance tracking needed.
+ *
+ * @param id - The panel ID to register.
+ */
+export function registerPanelForBroadcast(id: string): void {
+    panelIds.add(id);
+}
+
+/**
+ * Send a message to all registered WebView panels.
+ *
+ * Wraps each `postToWebPanel` call in try/catch so one dead panel
+ * does not prevent delivery to the others.
+ *
+ * @param message - The outbound message to broadcast.
+ */
+export function broadcastToWebPanels(message: PanelOutboundMessage): void {
+    if (!ctx) return;
+    for (const panelId of panelIds) {
+        try {
+            ctx.ui.postToWebPanel(panelId, message);
+        } catch (err) {
+            console.warn(`[yt-dlp] postToWebPanel("${panelId}") failed:`, err);
+        }
+    }
+}
+
+/**
+ * Immediately flush all pending debounced writes to the Cache API.
+ *
+ * Called by `deactivate` and `app.willQuit` to ensure nothing is lost.
+ */
+export async function flushPersistedState(): Promise<void> {
+    if (!ctx) return;
+    await Promise.all([
+        writeQueue?.() ?? Promise.resolve(true as const),
+        writeLibrary?.() ?? Promise.resolve(true as const),
+        writeHistory?.() ?? Promise.resolve(true as const),
+    ]);
+}
+
+/**
+ * Check whether this is the plugin's first run.
+ *
+ * @returns `true` if the `ytdlp:initialized` flag has NOT been set.
+ */
+export async function isFirstRun(): Promise<boolean> {
+    if (!ctx) return true;
+    const val = await ctx.cache.get(SHARD_INIT);
+    return val !== true;
+}
+
+/**
+ * Mark first-run setup as complete.
+ */
+export async function markFirstRunComplete(): Promise<void> {
+    if (!ctx) return;
+    await ctx.cache.set(SHARD_INIT, true, { persist: true });
+}
+
+/**
+ * Store the latest dependency statuses (in-memory only).
+ *
+ * Called by main.ts whenever `onDependencyStatusChanged` fires.
+ *
+ * @param statuses - The current dependency status array.
+ */
+export function setDependencyStatuses(statuses: DependencyStatus[]): void {
+    dependencyStatuses = statuses;
+}
+
+/**
+ * Returns the last-known dependency status snapshot.
+ */
+export function getDependencyStatuses(): readonly DependencyStatus[] {
+    return dependencyStatuses;
+}
+
+/**
+ * Convenience: check whether yt-dlp is available.
+ */
+export function isYtDlpAvailable(): boolean {
+    return dependencyStatuses.some(
+        (s) => s.name === 'yt-dlp' && s.satisfied === true,
+    );
+}
+
+/**
+ * Convenience: check whether ffmpeg is available.
+ */
+export function isFfmpegAvailable(): boolean {
+    return dependencyStatuses.some(
+        (s) => s.name === 'ffmpeg' && s.satisfied === true,
+    );
+}
+
+/**
+ * Read current plugin settings and return a typed snapshot.
+ *
+ * @returns A `SettingsSnapshot` with all canonical setting values.
+ */
+export function getSettingsSnapshot(): SettingsSnapshot {
+    if (!ctx) {
+        return {
+            outputDir: '',
+            proxyUrl: '',
+            filenameTemplate: '',
+            defaultFormat: 'best',
+            defaultQuality: 'best',
+            metadataDepth: 'basic',
+        };
+    }
+
+    return {
+        outputDir: (ctx.settings.get('outputDir') as string) ?? '',
+        proxyUrl: (ctx.settings.get('proxyUrl') as string) ?? '',
+        filenameTemplate: (ctx.settings.get('filenameTemplate') as string) ?? '',
+        defaultFormat: (ctx.settings.get('defaultFormat') as string) ?? 'best',
+        defaultQuality: (ctx.settings.get('defaultQuality') as string) ?? 'best',
+        metadataDepth: (ctx.settings.get('metadataDepth') as string) ?? 'basic',
+    };
+}
+
+/**
+ * Broadcast a `settings-update` message to all registered panels.
+ *
+ * Reads a fresh snapshot and sends `{ v:1, type:'settings-update', settings }`.
+ */
+export function emitSettingsUpdate(): void {
+    const settings = getSettingsSnapshot();
+    broadcastToWebPanels({ v: 1, type: 'settings-update', settings });
 }
