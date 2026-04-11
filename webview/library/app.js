@@ -7,7 +7,7 @@
  *
  * Virtualization scope (v1):
  *   - List mode: windowed render when filtered list > 200 items.
- *     Uses fixed row height (48px) with 10-row buffer above/below.
+ *     Uses fixed row height (49px) with 10-row buffer above/below.
  *   - Grid mode: relies on CSS `content-visibility: auto` on cards.
  *     No explicit window math because grid cards have variable heights
  *     (long titles wrap). If grid exceeds 500 items in practice,
@@ -18,7 +18,10 @@
  * Host-side caching via cache.set('ytdlp:thumb:...') is a v1.1 optimization.
  *
  * CSP: All JS loaded as <script type="module"> -- no inline scripts.
- * No element.style.* usage -- all styling via CSS classes.
+ * All styling via CSS classes except virtualization spacers, which require
+ * dynamic heights set at element creation via setAttribute('style', ...).
+ * This is the only exception -- spacer heights depend on scroll position
+ * and dataset size at runtime and cannot be pre-defined as CSS classes.
  *
  * @module webview/library/app
  */
@@ -230,10 +233,28 @@ function createContextMenu(item) {
 
     details.appendChild(list);
 
-    // Close on outside click / blur
+    // Close on outside click, focusout, and Escape
     const closeOnOutside = (e) => {
         if (!details.contains(e.target)) {
             details.open = false;
+        }
+    };
+
+    const closeOnFocusOut = (e) => {
+        // relatedTarget is the element receiving focus; if it's outside
+        // the details, close the menu. Deferred to let focus settle.
+        requestAnimationFrame(() => {
+            if (!details.contains(document.activeElement)) {
+                details.open = false;
+            }
+        });
+    };
+
+    const closeOnEscape = (e) => {
+        if (e.key === 'Escape') {
+            details.open = false;
+            // Return focus to the summary trigger
+            summary.focus();
         }
     };
 
@@ -243,8 +264,12 @@ function createContextMenu(item) {
             requestAnimationFrame(() => {
                 document.addEventListener('click', closeOnOutside, { capture: true });
             });
+            details.addEventListener('focusout', closeOnFocusOut);
+            details.addEventListener('keydown', closeOnEscape);
         } else {
             document.removeEventListener('click', closeOnOutside, { capture: true });
+            details.removeEventListener('focusout', closeOnFocusOut);
+            details.removeEventListener('keydown', closeOnEscape);
         }
     });
 
@@ -497,6 +522,11 @@ function render() {
     container.hidden = false;
     emptyState.hidden = true;
 
+    // Reset scroll position when filters/sort/view change so
+    // virtualized list doesn't end up with startIdx past endIdx
+    // when the filtered set shrinks.
+    container.scrollTop = 0;
+
     if (view === 'grid') {
         renderGrid(filtered);
     } else {
@@ -559,8 +589,12 @@ function renderVirtualList(filtered) {
         const scrollTop = container.scrollTop;
         const viewportHeight = container.clientHeight;
 
-        const firstVisible = Math.floor(scrollTop / LIST_ROW_HEIGHT);
-        const lastVisible = Math.ceil((scrollTop + viewportHeight) / LIST_ROW_HEIGHT);
+        const maxIdx = Math.max(0, filtered.length - 1);
+        const firstVisible = Math.min(Math.floor(scrollTop / LIST_ROW_HEIGHT), maxIdx);
+        const lastVisible = Math.min(
+            Math.ceil((scrollTop + viewportHeight) / LIST_ROW_HEIGHT),
+            filtered.length,
+        );
 
         const startIdx = Math.max(0, firstVisible - VIRTUAL_BUFFER);
         const endIdx = Math.min(filtered.length, lastVisible + VIRTUAL_BUFFER);
@@ -568,12 +602,13 @@ function renderVirtualList(filtered) {
         // Clear and rebuild
         while (container.firstChild) container.firstChild.remove();
 
-        // Top spacer -- uses CSS custom property (--spacer-h) instead
-        // of element.style.height to stay CSP-safe.
+        // Top spacer -- dynamic height set via setAttribute at creation
+        // time (documented exception to the no-inline-style convention;
+        // virtualization spacer heights are runtime-computed).
         if (startIdx > 0) {
             const topSpacer = document.createElement('div');
             topSpacer.className = 'yt-list-spacer';
-            topSpacer.style.setProperty('--spacer-h', (startIdx * LIST_ROW_HEIGHT) + 'px');
+            topSpacer.setAttribute('style', 'block-size:' + (startIdx * LIST_ROW_HEIGHT) + 'px');
             container.appendChild(topSpacer);
         }
 
@@ -589,7 +624,7 @@ function renderVirtualList(filtered) {
         if (bottomSpace > 0) {
             const bottomSpacer = document.createElement('div');
             bottomSpacer.className = 'yt-list-spacer';
-            bottomSpacer.style.setProperty('--spacer-h', bottomSpace + 'px');
+            bottomSpacer.setAttribute('style', 'block-size:' + bottomSpace + 'px');
             container.appendChild(bottomSpacer);
         }
     }

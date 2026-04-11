@@ -380,13 +380,10 @@ body {
 }
 
 /* ── Virtualization spacers ───────────────────────────────────── */
-/* Spacer heights are set via the --spacer-h custom property.
-   This is the only dynamic sizing in the panel; it cannot be
-   pre-defined as CSS classes because the values depend on scroll
-   position and dataset size at runtime. The custom property
-   approach avoids direct element.style.* writes. */
+/* Spacer block-size is set via setAttribute('style', ...) at
+   element creation time — the only dynamic sizing in the panel.
+   See app.js file header for rationale on this exception. */
 
 .yt-list-spacer {
     flex-shrink: 0;
-    block-size: var(--spacer-h, 0px);
 }
