@@ -722,7 +722,31 @@ async function runOne(entry: QueueEntry): Promise<void> {
         status: 'downloading',
     });
 
-    // Build args from the persisted request snapshot
+    // Re-sanitize persisted request snapshot before execution.
+    // Fresh enqueue paths are sanitized, but resumed queue entries and
+    // library redownloads trust entry.request from cache. Legacy or
+    // tampered cache data could bypass the deny-list without this check.
+    // Use the sanitized OUTPUTS (not raw inputs) for arg building.
+    const templateCheck = sanitizeFilenameTemplate(req.filenameTemplate);
+    if (!templateCheck.ok) {
+        const errorMessage = `Invalid cached filename template: ${templateCheck.reason}`;
+        state.updateQueueEntry(entry.id, { status: 'failed', errorMessage });
+        state.broadcastToWebPanels({ v: 1, type: 'download-status', id: entry.id, status: 'failed', errorMessage });
+        return;
+    }
+    let sanitizedAdvancedArgs: string[] | undefined;
+    if (req.advancedArgs && req.advancedArgs.length > 0) {
+        const reSanitized = sanitizeYtDlpArgs(req.advancedArgs);
+        if (!reSanitized.ok) {
+            const errorMessage = `Blocked flags in cached request: ${reSanitized.rejected.join(', ')}`;
+            state.updateQueueEntry(entry.id, { status: 'failed', errorMessage });
+            state.broadcastToWebPanels({ v: 1, type: 'download-status', id: entry.id, status: 'failed', errorMessage });
+            return;
+        }
+        sanitizedAdvancedArgs = reSanitized.args;
+    }
+
+    // Build args from the persisted request snapshot, using sanitized outputs
     const argRequest: YtDlpArgRequest = {
         url: entry.url,
         format: req.format,
@@ -732,9 +756,9 @@ async function runOne(entry: QueueEntry): Promise<void> {
         format: req.format,
         quality: req.quality,
         outputDir: req.outputDir,
-        filenameTemplate: req.filenameTemplate,
+        filenameTemplate: templateCheck.template,
         proxyUrl: req.proxyUrl,
-        advancedArgs: req.advancedArgs,
+        advancedArgs: sanitizedAdvancedArgs,
     };
     const args = buildYtdlpArgs(argRequest, argOpts);
 
@@ -769,29 +793,6 @@ async function runOne(entry: QueueEntry): Promise<void> {
         QUEUE_UPDATE_THROTTLE_MS,
     );
     const broadcastProgress = progressThrottle.call;
-
-    // Re-sanitize persisted request snapshot before execution.
-    // Fresh enqueue paths are sanitized, but resumed queue entries and
-    // library redownloads trust entry.request from cache. Legacy or
-    // tampered cache data could bypass the deny-list without this check.
-    if (req.advancedArgs && req.advancedArgs.length > 0) {
-        const reSanitized = sanitizeYtDlpArgs(req.advancedArgs);
-        if (!reSanitized.ok) {
-            progressThrottle.cancel();
-            const errorMessage = `Blocked flags in cached request: ${reSanitized.rejected.join(', ')}`;
-            state.updateQueueEntry(entry.id, { status: 'failed', errorMessage });
-            state.broadcastToWebPanels({ v: 1, type: 'download-status', id: entry.id, status: 'failed', errorMessage });
-            return;
-        }
-    }
-    const templateCheck = sanitizeFilenameTemplate(req.filenameTemplate);
-    if (!templateCheck.ok) {
-        progressThrottle.cancel();
-        const errorMessage = `Invalid cached filename template: ${templateCheck.reason}`;
-        state.updateQueueEntry(entry.id, { status: 'failed', errorMessage });
-        state.broadcastToWebPanels({ v: 1, type: 'download-status', id: entry.id, status: 'failed', errorMessage });
-        return;
-    }
 
     // Track current attempt for onData context
     let currentAttempt = 1;

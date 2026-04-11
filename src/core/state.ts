@@ -82,6 +82,20 @@ let writeHistory: (() => Promise<true>) | null = null;
  * every state mutation.
  */
 function notify(): void {
+    notifySubscribers();
+
+    // Fan out canonical state-update to all registered panels so they
+    // never go stale. The payload includes settings + dependency info.
+    emitStateUpdate();
+}
+
+/**
+ * Notify in-process subscribers only, WITHOUT emitting the full
+ * `state-update` broadcast to WebView panels. Used by lightweight
+ * progress-only mutations to keep subscriber contracts intact while
+ * avoiding O(state size) panel traffic on high-frequency ticks.
+ */
+function notifySubscribers(): void {
     for (const listener of subscribers) {
         try {
             listener();
@@ -89,10 +103,6 @@ function notify(): void {
             console.error('[yt-dlp] Subscriber threw:', err);
         }
     }
-
-    // Fan out canonical state-update to all registered panels so they
-    // never go stale. The payload includes settings + dependency info.
-    emitStateUpdate();
 }
 
 /**
@@ -346,8 +356,9 @@ export function updateQueueProgress(
     const entry = queue.find((e) => e.id === id);
     if (!entry) return;
     Object.assign(entry, patch);
-    // No notify() — caller sends download-progress messages directly
-    // No persistQueue — progress is ephemeral, recovered via resume-loop
+    // Notify in-process subscribers but skip full state-update broadcast.
+    // Progress is ephemeral (recovered via resume-loop), so no persist.
+    notifySubscribers();
 }
 
 /**
