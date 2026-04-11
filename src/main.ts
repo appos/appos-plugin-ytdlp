@@ -33,11 +33,16 @@ import {
 import { registerWorkspaceTemplate } from './workspace/template';
 import { registerMenuBar } from './menubar/menubar';
 import { registerSmartFolders } from './smart-folders/filters';
+import { registerDownloadPanel } from './panels/download-panel';
+import { registerLibraryPanel } from './panels/library-panel';
 
 // ── Module-level cleanup handles ─────────────────────────────────────
 
 /** Disposer for the dependency status subscription. */
 let unsubDependencyStatus: (() => void) | null = null;
+
+/** Panel disposers aggregated during activation, drained on deactivate. */
+const disposables: Array<() => void> = [];
 
 /**
  * Plugin activation — called by AppOS when the plugin loads.
@@ -92,19 +97,23 @@ let unsubDependencyStatus: (() => void) | null = null;
         ctx.settings.openUI();
     }
 
-    // 5. Mark download panel as open (v1 has no panel-close signal)
+    // 5. Register panels and collect disposers
+    disposables.push(await registerDownloadPanel(ctx));
+    disposables.push(await registerLibraryPanel(ctx));
+
+    // 6. Mark download panel as open (v1 has no panel-close signal)
     setDownloadPanelOpen(true);
 
-    // 6. Register workspace template
+    // 7. Register workspace template
     await registerWorkspaceTemplate(ctx);
 
-    // 7. Register menubar item
+    // 8. Register menubar item
     await registerMenuBar(ctx);
 
-    // 8. Register smart folder filters
+    // 9. Register smart folder filters
     await registerSmartFolders(ctx);
 
-    // 9. Initialize dependency state from host lifecycle API
+    // 10. Initialize dependency state from host lifecycle API
     // This populates isFfmpegAvailable() so buildYtdlpArgs picks correct paths
     try {
         const statuses = await ctx.lifecycle.getDependencyStatus();
@@ -140,7 +149,7 @@ let unsubDependencyStatus: (() => void) | null = null;
         console.warn('[yt-dlp] onDependencyStatusChanged() not available');
     }
 
-    // 10. Resume interrupted downloads only when yt-dlp is available
+    // 11. Resume interrupted downloads only when yt-dlp is available
     if (isYtDlpAvailable()) {
         await resumeInterruptedQueue();
     }
@@ -156,6 +165,12 @@ let unsubDependencyStatus: (() => void) | null = null;
  * changes are lost on shutdown.
  */
 (globalThis as any).deactivate = async function (): Promise<void> {
+    // Drain panel disposers (onWebPanelMessage, state.subscribe, etc.)
+    for (const dispose of disposables) {
+        try { dispose(); } catch { /* best effort */ }
+    }
+    disposables.length = 0;
+
     // Unsubscribe from dependency status changes to prevent stale callbacks
     if (unsubDependencyStatus) {
         try { unsubDependencyStatus(); } catch { /* best effort */ }

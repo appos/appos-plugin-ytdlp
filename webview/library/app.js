@@ -206,7 +206,6 @@ function createContextMenu(item) {
 
     const list = document.createElement('ul');
     list.className = 'yt-ctx-menu__list';
-    list.setAttribute('role', 'menu');
 
     const actions = [
         { label: 'Play', type: 'play-file' },
@@ -223,14 +222,13 @@ function createContextMenu(item) {
         if (action.divider) {
             const div = document.createElement('li');
             div.className = 'yt-ctx-menu__divider';
-            div.setAttribute('role', 'separator');
+            div.setAttribute('aria-hidden', 'true');
             list.appendChild(div);
             continue;
         }
 
         const li = document.createElement('li');
         li.className = 'yt-ctx-menu__item' + (action.destructive ? ' yt-ctx-menu__item--danger' : '');
-        li.setAttribute('role', 'menuitem');
         li.setAttribute('tabindex', '0');
         li.textContent = action.label;
 
@@ -268,10 +266,13 @@ function createContextMenu(item) {
         }
     };
 
-    const closeOnFocusOut = (e) => {
-        // relatedTarget is the element receiving focus; if it's outside
-        // the details, close the menu. Deferred to let focus settle.
-        requestAnimationFrame(() => {
+    let focusOutFrame = 0;
+
+    const closeOnFocusOut = () => {
+        // Cancel any pending frame to avoid stacking
+        if (focusOutFrame) cancelAnimationFrame(focusOutFrame);
+        focusOutFrame = requestAnimationFrame(() => {
+            focusOutFrame = 0;
             if (!details.contains(document.activeElement)) {
                 details.open = false;
             }
@@ -286,15 +287,21 @@ function createContextMenu(item) {
         }
     };
 
+    let openFrame = 0;
+
     details.addEventListener('toggle', () => {
         if (details.open) {
             // Defer to avoid catching the opening click
-            requestAnimationFrame(() => {
+            openFrame = requestAnimationFrame(() => {
+                openFrame = 0;
                 document.addEventListener('click', closeOnOutside, { capture: true });
             });
             details.addEventListener('focusout', closeOnFocusOut);
             details.addEventListener('keydown', closeOnEscape);
         } else {
+            // Cancel pending frames to prevent leaked listeners
+            if (openFrame) { cancelAnimationFrame(openFrame); openFrame = 0; }
+            if (focusOutFrame) { cancelAnimationFrame(focusOutFrame); focusOutFrame = 0; }
             document.removeEventListener('click', closeOnOutside, { capture: true });
             details.removeEventListener('focusout', closeOnFocusOut);
             details.removeEventListener('keydown', closeOnEscape);
