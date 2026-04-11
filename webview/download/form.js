@@ -62,6 +62,9 @@ let userChangedQuality = false;
 /** Formats that require ffmpeg for transcoding. */
 const FFMPEG_REQUIRED_FORMATS = ['mp3', 'm4a'];
 
+/** Last known queue length from state-update/queue-update broadcasts. */
+let lastKnownQueueLength = 0;
+
 /**
  * Probe lifecycle state.
  * - 'idle': no probe in flight, submit allowed
@@ -214,10 +217,13 @@ bridge.onMessage((data) => {
     switch (data.type) {
         case 'state-update':
             handleStateUpdate(data);
-            clearSubmitGuard();
             break;
         case 'queue-update':
-            clearSubmitGuard();
+            // Queue changed — if we were waiting for enqueue confirmation,
+            // a queue growth proves our request landed.
+            if (isSubmitting && data.entries && data.entries.length > submittedQueueLength) {
+                clearSubmitGuard();
+            }
             break;
         case 'probe-result':
             handleProbeResult(data);
@@ -245,6 +251,9 @@ bridge.onMessage((data) => {
  * @param {object} data
  */
 function handleStateUpdate(data) {
+    if (Array.isArray(data.queue)) {
+        lastKnownQueueLength = data.queue.length;
+    }
     const settings = data.settings;
     if (settings) {
         if (settings.defaultFormat && !userChangedFormat) {
@@ -447,8 +456,11 @@ proxyInput.addEventListener('input', debouncedCliPreview);
 templateInput.addEventListener('input', debouncedCliPreview);
 argsInput.addEventListener('input', debouncedCliPreview);
 
-// Enqueue button — guarded against double-submit
+// Enqueue button — guarded against double-submit.
+// submittedQueueLength tracks queue size at submit time so we can detect
+// queue growth as a correlated completion signal.
 let isSubmitting = false;
+let submittedQueueLength = -1;
 
 enqueueBtn.addEventListener('click', () => {
     const url = urlInput.value.trim();
@@ -473,6 +485,7 @@ enqueueBtn.addEventListener('click', () => {
         if (selected.length === 0) return;
 
         isSubmitting = true;
+        submittedQueueLength = lastKnownQueueLength;
         enqueueBtn.disabled = true;
 
         bridge.send(msg('queue-playlist', {
@@ -488,6 +501,7 @@ enqueueBtn.addEventListener('click', () => {
         }));
     } else {
         isSubmitting = true;
+        submittedQueueLength = lastKnownQueueLength;
         enqueueBtn.disabled = true;
 
         bridge.send(msg('queue-download', {
