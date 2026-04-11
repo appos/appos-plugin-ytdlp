@@ -747,7 +747,9 @@ async function runOne(entry: QueueEntry): Promise<void> {
     // prevent stale trailing callbacks after terminal state transitions.
     const progressThrottle = safeThrottle(
         (percent: number, speed: string | null, eta: string | null, attempt: number, maxAttempts: number) => {
-            state.updateQueueEntry(entry.id, {
+            // Lightweight progress-only update — no full state-update fan-out.
+            // Avoids O(state size) broadcast on every 100ms progress tick.
+            state.updateQueueProgress(entry.id, {
                 progress: percent,
                 speed,
                 eta,
@@ -767,6 +769,29 @@ async function runOne(entry: QueueEntry): Promise<void> {
         QUEUE_UPDATE_THROTTLE_MS,
     );
     const broadcastProgress = progressThrottle.call;
+
+    // Re-sanitize persisted request snapshot before execution.
+    // Fresh enqueue paths are sanitized, but resumed queue entries and
+    // library redownloads trust entry.request from cache. Legacy or
+    // tampered cache data could bypass the deny-list without this check.
+    if (req.advancedArgs && req.advancedArgs.length > 0) {
+        const reSanitized = sanitizeYtDlpArgs(req.advancedArgs);
+        if (!reSanitized.ok) {
+            progressThrottle.cancel();
+            const errorMessage = `Blocked flags in cached request: ${reSanitized.rejected.join(', ')}`;
+            state.updateQueueEntry(entry.id, { status: 'failed', errorMessage });
+            state.broadcastToWebPanels({ v: 1, type: 'download-status', id: entry.id, status: 'failed', errorMessage });
+            return;
+        }
+    }
+    const templateCheck = sanitizeFilenameTemplate(req.filenameTemplate);
+    if (!templateCheck.ok) {
+        progressThrottle.cancel();
+        const errorMessage = `Invalid cached filename template: ${templateCheck.reason}`;
+        state.updateQueueEntry(entry.id, { status: 'failed', errorMessage });
+        state.broadcastToWebPanels({ v: 1, type: 'download-status', id: entry.id, status: 'failed', errorMessage });
+        return;
+    }
 
     // Track current attempt for onData context
     let currentAttempt = 1;

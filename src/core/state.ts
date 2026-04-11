@@ -326,6 +326,31 @@ export function updateQueueEntry(id: string, patch: Partial<QueueEntry>): void {
 }
 
 /**
+ * Lightweight progress-only update for a queue entry.
+ *
+ * Updates progress fields in memory WITHOUT triggering `notify()` or the
+ * full `state-update` broadcast. This avoids O(state size) UI traffic on
+ * every 100ms progress tick during long downloads.
+ *
+ * Use this for high-frequency progress updates. Structural changes
+ * (status transitions, enqueue, completion) should still use
+ * `updateQueueEntry()` for full fan-out.
+ *
+ * @param id    - The entry ID to update.
+ * @param patch - Progress-related fields only.
+ */
+export function updateQueueProgress(
+    id: string,
+    patch: Pick<Partial<QueueEntry>, 'progress' | 'speed' | 'eta' | 'lastKnownPercent' | 'attempt'>,
+): void {
+    const entry = queue.find((e) => e.id === id);
+    if (!entry) return;
+    Object.assign(entry, patch);
+    // No notify() — caller sends download-progress messages directly
+    // No persistQueue — progress is ephemeral, recovered via resume-loop
+}
+
+/**
  * Remove an entry from the download queue by ID.
  *
  * @param id - The entry ID to remove.
