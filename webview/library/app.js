@@ -72,27 +72,27 @@ let pendingDeleteId = null;
 let lastLibraryFingerprint = '';
 
 /**
- * Compute a fingerprint of library items covering every field that
- * affects filtering, sorting, or rendering. This ensures metadata
- * changes on existing items (title edits, thumbnail updates, etc.)
- * are never silently dropped.
+ * Compute a collision-safe fingerprint of library items covering every
+ * field that affects filtering, sorting, or rendering.
+ *
+ * Uses JSON.stringify with a fixed key tuple per item so delimiter
+ * characters inside metadata values (titles, URLs) cannot cause
+ * false matches between different states.
  *
  * @param {Array<object>} arr
  * @returns {string}
  */
 function libraryFingerprint(arr) {
-    let fp = '' + arr.length + ':';
-    for (const item of arr) {
-        fp += item.id
-            + (item.favorite ? 'F' : '_')
-            + (item.title || '') + '|'
-            + (item.uploader || '') + '|'
-            + (item.thumbnailUrl || '') + '|'
-            + (item.fileSize || 0) + '|'
-            + (item.duration || 0) + '|'
-            + (item.downloadedAt || '') + ',';
-    }
-    return fp;
+    return JSON.stringify(arr.map((item) => [
+        item.id,
+        item.favorite,
+        item.title,
+        item.uploader,
+        item.thumbnailUrl,
+        item.fileSize,
+        item.duration,
+        item.downloadedAt,
+    ]));
 }
 
 // ── Helpers ───────────────────────────────────────────────────────
