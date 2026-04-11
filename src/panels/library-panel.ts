@@ -110,8 +110,13 @@ export async function registerLibraryPanel(
             if (!entry) return;
 
             if (m.deleteFromDisk) {
-                // Two-step delete: plugin-side confirmation via feedback.alert
-                // (SDK exposes `alert` with NSAlert, returning 0-based button index)
+                // Two-step delete: plugin-side destructive confirmation.
+                // The spec references `feedback.confirm` as the permission name
+                // in plugin.json. The SDK implements this via `feedback.alert()`
+                // which shows an NSAlert and returns the 0-based button index.
+                // There is no separate `feedback.confirm()` method in the SDK;
+                // `feedback.alert` with `style: 'critical'` and explicit button
+                // labels IS the confirmation dialog backed by that permission.
                 const btnIndex = await ctx.feedback.alert(
                     'Delete file from disk?',
                     {

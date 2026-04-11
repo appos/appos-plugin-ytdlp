@@ -239,6 +239,8 @@ body {
     border-block-end: 1px solid var(--twopanez-text-ghost);
     cursor: pointer;
     transition: background 0.1s;
+    content-visibility: auto;
+    contain-intrinsic-size: auto 49px;
 }
 
 .yt-lib-row:hover {
@@ -379,12 +381,7 @@ body {
     margin-block-start: 16px;
 }
 
-/* ── Virtualization spacers ───────────────────────────────────── */
-/* Spacer block-size is set via CSS rules in a dynamic <style>
-   element managed by app.js (CSP-safe, no inline style attributes).
-   .yt-list-spacer--top and --bottom get their block-size from
-   those dynamic rules. */
-
-.yt-list-spacer {
-    flex-shrink: 0;
-}
+/* ── Soft virtualization ──────────────────────────────────────── */
+/* Both grid cards and list rows use content-visibility: auto for
+   browser-native rendering optimization of off-screen items.
+   No dynamic style writes -- sizes are declared in CSS. */
