@@ -327,7 +327,7 @@ async function activate(ctx: PluginContext): Promise<void> {
         const r5 = ctx.commands.register('paste-and-download', {
             title: 'Paste & Download',
             icon: 'doc.on.clipboard',
-            shortcut: 'cmd+shift+v',
+            // shortcut deferred to v1.1 (epic scope: no keyboard shortcuts in v1)
             handler: async () => {
                 try {
                     const clipText = await ctx.clipboard.read();

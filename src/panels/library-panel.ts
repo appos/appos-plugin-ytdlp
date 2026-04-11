@@ -208,6 +208,9 @@ export async function registerLibraryPanel(
 
     // Step 4: Throttled library-update broadcast via state.subscribe
     // Broadcasts { v:1, type:'library-update', entries } throttled at 100ms.
+    // NOTE: Hand-rolled throttle (not @appos.space/plugin-utils throttle)
+    // because the SDK utility requires setTimeout unconditionally — JSC
+    // runtimes may not provide timers, so we need the no-timer fallback.
     let throttledBroadcast: (() => void) | null = null;
     let throttleTimer: ReturnType<typeof setTimeout> | undefined;
 

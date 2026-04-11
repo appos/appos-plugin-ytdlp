@@ -424,6 +424,9 @@ export async function registerDownloadPanel(
     // Step 5: Throttled queue-update broadcast via state.subscribe
     // Broadcasts { v:1, type:'queue-update', entries } at 10 Hz so the
     // webview queue view stays reactive during rapid progress ticks.
+    // NOTE: Hand-rolled throttle (not @appos.space/plugin-utils throttle)
+    // because the SDK utility requires setTimeout unconditionally — JSC
+    // runtimes may not provide timers, so we need the no-timer fallback.
     let throttledBroadcast: (() => void) | null = null;
     let throttleTimer: ReturnType<typeof setTimeout> | undefined;
 

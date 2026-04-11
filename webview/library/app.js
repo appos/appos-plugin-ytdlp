@@ -21,8 +21,8 @@
  * Host-side caching via cache.set('ytdlp:thumb:...') is a v1.1 optimization.
  *
  * CSP: All JS loaded as <script type="module"> -- no inline scripts.
- * All styling via CSS classes. Virtualization spacer heights use a
- * dynamic <style> block (CSP-safe, not inline style= attributes).
+ * All styling via CSS classes. Virtualization spacer heights driven by
+ * CSS custom properties on the container, referenced by external stylesheet.
  *
  * @module webview/library/app
  */
