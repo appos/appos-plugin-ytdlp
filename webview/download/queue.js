@@ -143,8 +143,13 @@ function renderRow(entry, el) {
             else if (action === 'reveal') bridge.send(msg('reveal-file', { id }));
         });
 
-        // Keyboard shortcuts on the row
+        // Keyboard shortcuts on the row — only when the row itself has focus,
+        // not when focus is on an interactive descendant (button). This prevents
+        // double-firing when Enter is pressed on the Retry button (native click
+        // + row keydown). Also ignore held-key repeats.
         el.addEventListener('keydown', (e) => {
+            if (e.repeat) return;
+            if (e.target !== el) return; // ignore events bubbling from buttons
             const id = el.getAttribute('data-id');
             if (!id) return;
             if (e.key === 'Delete') {

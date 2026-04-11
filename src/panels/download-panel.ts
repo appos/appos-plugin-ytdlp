@@ -401,10 +401,15 @@ export async function registerDownloadPanel(
 
             if (!parentUrl && entry.finalFilePath) {
                 // Build a properly-encoded file:// URL from the raw POSIX path.
-                // encodeURI handles spaces, #, %, and other special characters.
+                // Per-segment encodeURIComponent handles #, ?, %, and other
+                // characters that encodeURI leaves unescaped.
                 const lastSlash = entry.finalFilePath.lastIndexOf('/');
                 const parentDir = lastSlash > 0 ? entry.finalFilePath.slice(0, lastSlash) : '/';
-                parentUrl = 'file://' + encodeURI(parentDir);
+                const encoded = parentDir
+                    .split('/')
+                    .map((seg) => (seg ? encodeURIComponent(seg) : ''))
+                    .join('/');
+                parentUrl = 'file://' + encoded;
             }
 
             if (parentUrl) {
