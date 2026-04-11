@@ -128,6 +128,18 @@ const CANNED_FULL_URL_IN_URL_FIELD_JSON = JSON.stringify({
     ],
 });
 
+/** Playlist with duplicate video IDs. */
+const CANNED_DUPLICATE_IDS_JSON = JSON.stringify({
+    id: 'PLdupes',
+    title: 'Duplicates',
+    playlist_count: 3,
+    entries: [
+        { id: 'same', url: 'same', webpage_url: 'https://www.youtube.com/watch?v=same', title: 'First', ie_key: 'Youtube' },
+        { id: 'unique', url: 'unique', webpage_url: 'https://www.youtube.com/watch?v=unique', title: 'Middle', ie_key: 'Youtube' },
+        { id: 'same', url: 'same', webpage_url: 'https://www.youtube.com/watch?v=same', title: 'First Again', ie_key: 'Youtube' },
+    ],
+});
+
 /** Playlist with bare-id URLs for unknown ie_key → unresolved. */
 const CANNED_UNKNOWN_EXTRACTOR_JSON = JSON.stringify({
     id: 'PLunknown',
@@ -171,6 +183,8 @@ const CANNED_UNKNOWN_EXTRACTOR_JSON = JSON.stringify({
             assert.equal(r.entries[0].url, 'https://www.youtube.com/watch?v=vid1');
             assert.equal(r.entries[0].title, 'Video One');
             assert.equal(r.entries[0].duration, 120);
+            assert.equal(r.entries[0].selectionKey, 'vid1:0');
+            assert.equal(r.entries[1].selectionKey, 'vid2:1');
             assert.equal(r.entries[2].duration, undefined);
             assert.ok(r.groupTag.startsWith('playlist:PLabc123:'));
             assert.equal(r.groupLabel, 'Playlist: My Favorite Videos');
@@ -341,6 +355,34 @@ const CANNED_UNKNOWN_EXTRACTOR_JSON = JSON.stringify({
         if (outcome.kind === 'ok') {
             assert.equal(outcome.result.entries[0].url, 'https://example.com/video/vid1');
             assert.equal(outcome.result.entries[0].unresolved, undefined);
+        }
+    });
+
+    // 13. Duplicate video IDs get unique selectionKeys
+    await test('duplicate video IDs produce unique selectionKeys', async () => {
+        const shellStub = async () => ({ exitCode: 0, stdout: CANNED_DUPLICATE_IDS_JSON, stderr: '' });
+        const ctx = makeCtx(shellStub);
+        const outcome = await probePlaylist(ctx, 'https://www.youtube.com/playlist?list=PLdupes');
+
+        assert.equal(outcome.kind, 'ok');
+        if (outcome.kind === 'ok') {
+            const entries = outcome.result.entries;
+            assert.equal(entries.length, 3);
+            assert.equal(entries[0].id, 'same');
+            assert.equal(entries[2].id, 'same');
+            // selectionKeys must be unique even for duplicate media IDs
+            assert.equal(entries[0].selectionKey, 'same:0');
+            assert.equal(entries[1].selectionKey, 'unique:1');
+            assert.equal(entries[2].selectionKey, 'same:2');
+            assert.notEqual(entries[0].selectionKey, entries[2].selectionKey);
+
+            // PlaylistSelection should track each occurrence independently
+            const sel = new PlaylistSelection(entries.map(e => e.selectionKey));
+            assert.equal(sel.getSelectedCount(), 3);
+            sel.toggle(entries[0].selectionKey);
+            assert.equal(sel.isSelected(entries[0].selectionKey), false);
+            assert.equal(sel.isSelected(entries[2].selectionKey), true); // other 'same' still selected
+            assert.equal(sel.getSelectedCount(), 2);
         }
     });
 

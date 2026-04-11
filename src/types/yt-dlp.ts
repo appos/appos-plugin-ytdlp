@@ -103,6 +103,13 @@ export interface PlaylistEntry {
     title: string;
     duration?: number;
     unresolved?: boolean;
+    /**
+     * Stable per-occurrence selection key, unique even when the same media ID
+     * appears multiple times in a playlist. Format: `${id}:${index}`.
+     * Used by `PlaylistSelection` — callers should pass these keys (not raw
+     * media `id`) to selection methods.
+     */
+    selectionKey: string;
 }
 
 // ── Progress ────────────────────────────────────────────────────────

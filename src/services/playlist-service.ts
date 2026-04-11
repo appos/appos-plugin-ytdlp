@@ -273,12 +273,16 @@ export async function probePlaylist(
             (e): e is RawPlaylistEntry => typeof e === 'object' && e !== null,
         )
         : [];
-    const entries: PlaylistEntry[] = rawEntries.map((raw) => {
+    const entries: PlaylistEntry[] = rawEntries.map((raw, index) => {
         const [url, unresolved] = normalizeEntryUrl(raw);
+        const id = String(raw.id ?? '');
         const entry: PlaylistEntry = {
-            id: String(raw.id ?? ''),
+            id,
             url,
             title: raw.title ?? 'Untitled',
+            // Stable per-occurrence key — unique even when the same media ID
+            // appears multiple times in a playlist (e.g. duplicated videos).
+            selectionKey: `${id}:${index}`,
             ...(raw.duration != null ? { duration: raw.duration } : {}),
             ...(unresolved ? { unresolved: true } : {}),
         };
