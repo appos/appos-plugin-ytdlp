@@ -1,58 +1,123 @@
 /**
- * WebView ↔ Plugin bridge utilities.
- * 
- * Wraps the window.twopanez message bridge provided by AppOS (fn-48).
- * All webview panels import this for standardized communication.
- * 
- * Usage:
- *   import { sendMessage, onMessage } from '../shared/bridge.js';
- *   sendMessage({ type: 'submit-url', url: '...' });
- *   onMessage('state-update', (data) => { ... });
+ * WebView ↔ Plugin bridge — thin wrapper over the host-injected `window.twopanez` object.
+ *
+ * The AppOS host injects `window.twopanez` at document start (before any module runs).
+ * This module wraps it in a stable API so panel scripts don't depend on the raw global.
+ *
+ * Host bridge shape (from PluginWebViewBridge.swift):
+ *   window.twopanez.send(msg)       — fire-and-forget (WKScriptMessageHandler "twopanez")
+ *   window.twopanez.request(msg)    — async reply (WKScriptMessageHandlerWithReply "twopanezReply")
+ *   window.twopanez.onMessage(fn)   — subscribe to inbound messages via _emit()
+ *   window.twopanez.instanceId      — read-only, per-WKWebView UUID
+ *   window.twopanez.windowId        — read-only, app window ID
+ *   window.twopanez.paneId          — read-only, "left" or "right"
+ *
+ * Protocol: fire-and-forget only in v1. No request/response correlation in the bridge
+ * (correlation is application-level via message types, e.g., probe-url → probe-result).
+ *
+ * Shell chunks: pipeShellToWebPanel sends chunks through _emit() alongside regular
+ * messages. Chunks have { stream, data, bytesTotal } shape (no `v` or `type` field).
+ * onShellChunk() filters for these; onMessage() filters them OUT.
+ *
+ * CSP: All JS loaded as external modules via <script type="module"> — no inline scripts.
+ *
+ * @module webview/shared/bridge
  */
 
+const PROTOCOL_VERSION = 1;
+
 /**
- * Send a message from webview to the plugin's core JS.
- * @param {object} message - Message conforming to WebPanelMessage type
+ * @param {unknown} data
+ * @returns {boolean}
  */
-export function sendMessage(message) {
-    if (window.twopanez?.postMessage) {
-        window.twopanez.postMessage(message);
-    } else {
-        console.warn('[yt-dlp] Bridge not available — running outside AppOS?');
-    }
+function isShellChunk(data) {
+    return (
+        typeof data === 'object' &&
+        data !== null &&
+        'stream' in data &&
+        'data' in data &&
+        !('v' in data)
+    );
 }
 
-/**
- * Register a handler for messages from the plugin core to this webview.
- * @param {string} type - Message type to filter on
- * @param {function} handler - Callback receiving the message data
- * @returns {function} Unsubscribe function
- */
-export function onMessage(type, handler) {
-    const listener = (event) => {
-        const data = event.data || event.detail;
-        if (data && data.type === type) {
-            handler(data);
+/** @type {Array<(chunk: { stream: string, data: string, bytesTotal: number }) => void>} */
+const _shellListeners = [];
+
+/** @type {Array<(msg: object) => void>} */
+const _messageListeners = [];
+
+// Wire up once — split _emit traffic between shell chunks and protocol messages.
+if (window.twopanez) {
+    window.twopanez.onMessage((data) => {
+        if (isShellChunk(data)) {
+            for (const fn of _shellListeners) {
+                try { fn(data); } catch (e) { console.error('[yt-dlp bridge] shell listener error:', e); }
+            }
+            return;
         }
-    };
 
-    if (window.twopanez?.onMessage) {
-        return window.twopanez.onMessage(listener);
-    } else {
-        // Fallback: listen on window message events
-        window.addEventListener('message', listener);
-        return () => window.removeEventListener('message', listener);
-    }
+        // Version guard: drop non-v1 messages
+        if (typeof data !== 'object' || data === null || data.v !== PROTOCOL_VERSION) {
+            console.warn('[yt-dlp bridge] Dropped inbound message without v:' + PROTOCOL_VERSION, typeof data);
+            return;
+        }
+
+        for (const fn of _messageListeners) {
+            try { fn(data); } catch (e) { console.error('[yt-dlp bridge] message listener error:', e); }
+        }
+    });
 }
 
-/**
- * Send a request and wait for a response (for onWebPanelRequest pattern).
- * @param {object} request - Request message
- * @returns {Promise<any>} Response from the plugin core
- */
-export async function sendRequest(request) {
-    if (window.twopanez?.sendRequest) {
-        return window.twopanez.sendRequest(request);
-    }
-    throw new Error('Bridge request not available');
-}
+export const bridge = {
+    /**
+     * Send a fire-and-forget message from webview to plugin.
+     * @param {object} message — should be built with msg() from messages.js
+     */
+    send(message) {
+        if (window.twopanez) {
+            window.twopanez.send(message);
+        } else {
+            console.warn('[yt-dlp bridge] Bridge not available — running outside AppOS?');
+        }
+    },
+
+    /**
+     * Subscribe to inbound protocol messages (all types, v:1 only).
+     * Shell chunks are excluded — use onShellChunk() for those.
+     * @param {(msg: { v: 1, type: string, [key: string]: unknown }) => void} handler
+     * @returns {() => void} Unsubscribe function
+     */
+    onMessage(handler) {
+        _messageListeners.push(handler);
+        return () => {
+            const idx = _messageListeners.indexOf(handler);
+            if (idx !== -1) _messageListeners.splice(idx, 1);
+        };
+    },
+
+    /**
+     * Subscribe to streaming shell chunks from pipeShellToWebPanel.
+     * @param {(chunk: { stream: string, data: string, bytesTotal: number }) => void} handler
+     * @returns {() => void} Unsubscribe function
+     */
+    onShellChunk(handler) {
+        _shellListeners.push(handler);
+        return () => {
+            const idx = _shellListeners.indexOf(handler);
+            if (idx !== -1) _shellListeners.splice(idx, 1);
+        };
+    },
+
+    /**
+     * Returns context info injected by the host.
+     * @returns {{ instanceId: string, windowId: string, paneId: string } | null}
+     */
+    getContext() {
+        if (!window.twopanez) return null;
+        return {
+            instanceId: window.twopanez.instanceId,
+            windowId: window.twopanez.windowId,
+            paneId: window.twopanez.paneId,
+        };
+    },
+};
