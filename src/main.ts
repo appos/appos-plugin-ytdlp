@@ -30,7 +30,7 @@ import {
     setDownloadPanelOpen,
     resumeInterruptedQueue,
 } from './services/downloader';
-import { registerWorkspaceTemplate } from './workspace/template';
+import { registerWorkspace, applyIfFirstRun } from './workspace/template';
 import { registerMenuBar } from './menubar/menubar';
 import { registerSmartFolders } from './smart-folders/filters';
 import { registerDownloadPanel } from './panels/download-panel';
@@ -113,8 +113,9 @@ const disposables: Array<() => void> = [];
     // 7. Mark download panel as open (v1 has no panel-close signal)
     setDownloadPanelOpen(true);
 
-    // 8. Register workspace template
-    await registerWorkspaceTemplate(ctx);
+    // 8. Register workspace template and auto-apply on first run
+    disposables.push(await registerWorkspace(ctx));
+    await applyIfFirstRun(ctx);
 
     // 9. Register menubar item
     await registerMenuBar(ctx);
