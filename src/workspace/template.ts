@@ -104,15 +104,23 @@ export async function registerWorkspace(ctx: PluginContext): Promise<() => void>
         return () => {}; // no-op disposer
     }
 
-    // Best-effort: wire settings listener to re-register on outputDir change
-    let settingsToken: string | null = null;
+    // Best-effort: wire settings listener to re-register on outputDir change.
+    // SDK SettingsAPI.onKeyChange returns a token string; the matching
+    // remover is SettingsAPI.offChange(token). If the runtime returns a
+    // disposer function instead, we store that directly.
+    let unsubscribe: (() => void) | null = null;
     try {
-        settingsToken = ctx.settings.onKeyChange('outputDir', () => {
+        const result = ctx.settings.onKeyChange('outputDir', () => {
             // Re-register with updated file browser path
             void ctx.workspaces.register(buildTemplate(ctx)).catch((err) => {
                 console.error('[yt-dlp] Failed to re-register workspace on outputDir change:', err);
             });
         });
+        if (typeof result === 'function') {
+            unsubscribe = result as unknown as () => void;
+        } else if (typeof result === 'string') {
+            unsubscribe = () => { ctx.settings.offChange(result); };
+        }
     } catch {
         console.info(
             '[yt-dlp] settings.onKeyChange not available at runtime — ' +
@@ -121,10 +129,9 @@ export async function registerWorkspace(ctx: PluginContext): Promise<() => void>
     }
 
     return () => {
-        // Clean up settings listener if wired
-        if (settingsToken !== null) {
+        if (unsubscribe !== null) {
             try {
-                ctx.settings.offChange(settingsToken);
+                unsubscribe();
             } catch {
                 // best effort — host may have already cleaned up
             }
@@ -143,8 +150,12 @@ export async function registerWorkspace(ctx: PluginContext): Promise<() => void>
  * @param ctx - Plugin context.
  */
 export async function applyIfFirstRun(ctx: PluginContext): Promise<void> {
-    if (await isFirstRun()) {
-        await ctx.workspaces.apply(WORKSPACE_ID);
-        await markFirstRunComplete();
+    try {
+        if (await isFirstRun()) {
+            await ctx.workspaces.apply(WORKSPACE_ID);
+            await markFirstRunComplete();
+        }
+    } catch (err) {
+        console.error('[yt-dlp] First-run workspace apply failed:', err);
     }
 }
