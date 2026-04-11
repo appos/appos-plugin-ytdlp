@@ -21,11 +21,11 @@
  * 8. Register commands (recheck-dependencies, open-download-panel, etc.)
  * 9. Wire `onDependencyStatusChanged` BEFORE initial `getDependencyStatus`
  *    query so we never miss an in-flight update
- * 10. Initial dependency snapshot, broadcast to panels
+ * 10. Initial dependency snapshot, broadcast to panels; if yt-dlp is
+ *     available, handleDependencyStatus triggers resume (single resume point)
  * 11. First-run workspace auto-apply
- * 12. Resume interrupted downloads (only if yt-dlp is available)
- * 13. Wire `app.willQuit` for final state flush
- * 14. Wire `settings.onChange` for live settings broadcasts
+ * 12. Wire `app.willQuit` for final state flush
+ * 13. Wire `settings.onChange` for live settings broadcasts
  *
  * ## Disposable pattern
  *
@@ -114,9 +114,33 @@ function handleDependencyStatus(
     // kick the resume queue so paused entries can start downloading.
     const nowAvailable = isYtDlpSatisfied(statuses);
     if (nowAvailable && !wasYtDlpAvailable) {
-        void resumeInterruptedQueue();
+        void resumeInterruptedQueue().catch((err) => {
+            console.warn('[yt-dlp] resumeInterruptedQueue failed:', err);
+        });
     }
     wasYtDlpAvailable = nowAvailable;
+}
+
+/**
+ * Normalize any subscription/registration return value into a disposer
+ * and push onto the disposables array. Handles:
+ * - `void` / `undefined` / `null` → no-op (host auto-cleans)
+ * - Function → push directly
+ * - String token → wrap with a provided cleanup callback
+ *
+ * @param result - Return value from a register/subscribe call.
+ * @param tokenCleanup - Optional callback to invoke with a string token on dispose.
+ */
+function trackDisposable(
+    result: unknown,
+    tokenCleanup?: (token: string) => void,
+): void {
+    if (typeof result === 'function') {
+        disposables.push(result as () => void);
+    } else if (typeof result === 'string' && tokenCleanup) {
+        disposables.push(() => { tokenCleanup(result); });
+    }
+    // void/undefined/null → host auto-cleans, nothing to track
 }
 
 // ── Activation ──────────────────────────────────────────────────────
@@ -223,23 +247,27 @@ async function activate(ctx: PluginContext): Promise<void> {
     }
 
     // ── Step 8: Register commands ───────────────────────────────────
-    // commands.register returns void (host auto-cleans on unload),
-    // but we wrap each in try/catch for resilience.
+    // commands.register() returns void per the SDK type contract
+    // (CommandsAPI.register → void). The host auto-cleans plugin commands
+    // on unload. We still normalize any unexpected return value into
+    // disposables[] defensively, in case a future SDK version returns
+    // an unregister handle.
 
     try {
-        ctx.commands.register('recheck-dependencies', {
+        const r1 = ctx.commands.register('recheck-dependencies', {
             title: 'Re-check Dependencies',
             icon: 'arrow.triangle.2.circlepath',
             handler: async () => {
                 await ctx.lifecycle.recheckDependencies();
             },
         });
+        trackDisposable(r1);
     } catch (err) {
         console.warn('[yt-dlp] Failed to register recheck-dependencies command:', err);
     }
 
     try {
-        ctx.commands.register('open-download-panel', {
+        const r2 = ctx.commands.register('open-download-panel', {
             title: 'Open Download Panel',
             icon: 'arrow.down.circle',
             handler: () => {
@@ -251,12 +279,13 @@ async function activate(ctx: PluginContext): Promise<void> {
                 }
             },
         });
+        trackDisposable(r2);
     } catch (err) {
         console.warn('[yt-dlp] Failed to register open-download-panel command:', err);
     }
 
     try {
-        ctx.commands.register('open-library-panel', {
+        const r3 = ctx.commands.register('open-library-panel', {
             title: 'Open Library Panel',
             icon: 'books.vertical',
             handler: () => {
@@ -268,12 +297,13 @@ async function activate(ctx: PluginContext): Promise<void> {
                 }
             },
         });
+        trackDisposable(r3);
     } catch (err) {
         console.warn('[yt-dlp] Failed to register open-library-panel command:', err);
     }
 
     try {
-        ctx.commands.register('clear-completed', {
+        const r4 = ctx.commands.register('clear-completed', {
             title: 'Clear Completed Downloads',
             icon: 'xmark.circle',
             handler: () => {
@@ -288,12 +318,13 @@ async function activate(ctx: PluginContext): Promise<void> {
                 }
             },
         });
+        trackDisposable(r4);
     } catch (err) {
         console.warn('[yt-dlp] Failed to register clear-completed command:', err);
     }
 
     try {
-        ctx.commands.register('paste-and-download', {
+        const r5 = ctx.commands.register('paste-and-download', {
             title: 'Paste & Download',
             icon: 'doc.on.clipboard',
             shortcut: 'cmd+shift+v',
@@ -329,6 +360,7 @@ async function activate(ctx: PluginContext): Promise<void> {
                 }
             },
         });
+        trackDisposable(r5);
     } catch (err) {
         console.warn('[yt-dlp] Failed to register paste-and-download command:', err);
     }
@@ -355,8 +387,18 @@ async function activate(ctx: PluginContext): Promise<void> {
     }
 
     // ── Step 10: Initial dependency snapshot ─────────────────────────
+    // Seed wasYtDlpAvailable BEFORE calling handleDependencyStatus so
+    // the initial snapshot triggers resume exactly once (not twice).
+    // handleDependencyStatus only resumes on false->true transitions,
+    // so we must set wasYtDlpAvailable=false here to allow that first
+    // transition. wasYtDlpAvailable was already reset at the top of
+    // activate(), so this is a no-op but makes the intent explicit.
     try {
         const initialDeps = await ctx.lifecycle.getDependencyStatus();
+        // Let handleDependencyStatus perform the resume if yt-dlp is
+        // available. This is the SINGLE resume point during startup --
+        // no separate step 12 needed, avoiding a race with duplicate
+        // resume calls.
         handleDependencyStatus(ctx, initialDeps);
     } catch (err) {
         console.warn('[yt-dlp] getDependencyStatus() failed -- dependency state unknown:', err);
@@ -369,18 +411,7 @@ async function activate(ctx: PluginContext): Promise<void> {
         console.warn('[yt-dlp] applyIfFirstRun failed:', err);
     }
 
-    // ── Step 12: Resume interrupted downloads ───────────────────────
-    // Only if yt-dlp is available; otherwise entries stay paused until
-    // onDependencyStatusChanged fires with yt-dlp satisfied.
-    if (state.isYtDlpAvailable()) {
-        try {
-            await resumeInterruptedQueue();
-        } catch (err) {
-            console.warn('[yt-dlp] resumeInterruptedQueue failed:', err);
-        }
-    }
-
-    // ── Step 13: Flush state on app quit ─────────────────────────────
+    // ── Step 12: Flush state on app quit ─────────────────────────────
     // events.subscribe returns a string token (confirmed in fn-2.14).
     try {
         const quitToken = ctx.events.subscribe('app.willQuit', async () => {
@@ -395,14 +426,18 @@ async function activate(ctx: PluginContext): Promise<void> {
         console.warn('[yt-dlp] Failed to subscribe to app.willQuit:', err);
     }
 
-    // ── Step 14: Settings change listener ───────────────────────────
+    // ── Step 13: Settings change listener ───────────────────────────
     // Broadcasts settings-update to all panels when any setting changes.
     try {
-        const settingsToken = ctx.settings.onChange((_key, _newValue, _oldValue) => {
+        const settingsResult = ctx.settings.onChange((_key, _newValue, _oldValue) => {
             state.emitSettingsUpdate();
         });
-        if (typeof settingsToken === 'string') {
-            disposables.push(() => { ctx.settings.offChange(settingsToken); });
+        // Normalize: SDK declares string token return, but handle function
+        // defensively (same pattern as lifecycle/events subscriptions).
+        if (typeof settingsResult === 'function') {
+            disposables.push(settingsResult as () => void);
+        } else if (typeof settingsResult === 'string') {
+            disposables.push(() => { ctx.settings.offChange(settingsResult); });
         }
     } catch (err) {
         // SDK may not support onChange at runtime -- log once and continue.
