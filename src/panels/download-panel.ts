@@ -23,6 +23,45 @@ import * as metadataService from '../services/metadata-service';
 import * as playlistService from '../services/playlist-service';
 import * as downloader from '../services/downloader';
 
+// ── Shared pre-validation ─────────────────────────────────────────
+
+/**
+ * Pre-validate webview-supplied download options at the panel boundary.
+ *
+ * Runs the same sanitization pipeline used by CLI preview so denied flags,
+ * invalid templates, and bad URLs are caught identically in both paths.
+ * Returns sanitized values on success, or an error string on failure.
+ *
+ * Note: `enqueueAndProcess` also validates internally (defense in depth),
+ * but pre-validating here ensures the panel boundary never passes raw
+ * untrusted input downstream, and provides consistent error messaging.
+ */
+function preValidateEnqueueArgs(
+    ctx: PluginContext,
+    url: string,
+    opts: {
+        filenameTemplate: string;
+        advancedArgs?: string[];
+    },
+): { ok: true; template: string; args: string[] } | { ok: false; error: string } {
+    const urlCheck = isValidMediaUrl(url);
+    if (!urlCheck.ok) {
+        return { ok: false, error: 'Invalid URL' };
+    }
+
+    const argsResult = sanitizeYtDlpArgs(opts.advancedArgs ?? []);
+    if (!argsResult.ok) {
+        return { ok: false, error: `Blocked flags: ${argsResult.rejected.join(', ')}` };
+    }
+
+    const templateResult = sanitizeFilenameTemplate(opts.filenameTemplate);
+    if (!templateResult.ok) {
+        return { ok: false, error: `Invalid filename template: ${templateResult.reason}` };
+    }
+
+    return { ok: true, template: templateResult.template, args: argsResult.args };
+}
+
 /**
  * Register the download panel and wire form-side message handlers.
  *
@@ -104,13 +143,24 @@ export async function registerDownloadPanel(
             };
 
             const settings = state.getSettingsSnapshot();
+            const template = m.filenameTemplate || settings.filenameTemplate || '%(title)s.%(ext)s';
+
+            const validation = preValidateEnqueueArgs(ctx, m.url, {
+                filenameTemplate: template,
+                advancedArgs: m.advancedArgs,
+            });
+            if (!validation.ok) {
+                ctx.feedback.toast(validation.error, { kind: 'error' });
+                return;
+            }
+
             const ids = await downloader.enqueueAndProcess(m.url, {
                 format: m.format,
                 quality: m.quality,
                 outputDir: settings.outputDir,
-                filenameTemplate: m.filenameTemplate || settings.filenameTemplate || '%(title)s.%(ext)s',
+                filenameTemplate: validation.template,
                 proxyUrl: m.proxyUrl || settings.proxyUrl,
-                advancedArgs: m.advancedArgs,
+                advancedArgs: validation.args,
             });
 
             if (ids.length > 0) {
@@ -132,14 +182,26 @@ export async function registerDownloadPanel(
             };
 
             const settings = state.getSettingsSnapshot();
+            const template = m.filenameTemplate || settings.filenameTemplate || '%(title)s.%(ext)s';
+
+            // Pre-validate using playlist URL (per-entry URLs validated by enqueueAndProcess)
+            const validation = preValidateEnqueueArgs(ctx, m.playlistUrl, {
+                filenameTemplate: template,
+                advancedArgs: m.advancedArgs,
+            });
+            if (!validation.ok) {
+                ctx.feedback.toast(validation.error, { kind: 'error' });
+                return;
+            }
+
             const urls = m.selectedEntries.map((e) => e.url);
             const ids = await downloader.enqueueAndProcess(urls, {
                 format: m.format,
                 quality: m.quality,
                 outputDir: settings.outputDir,
-                filenameTemplate: m.filenameTemplate || settings.filenameTemplate || '%(title)s.%(ext)s',
+                filenameTemplate: validation.template,
                 proxyUrl: m.proxyUrl || settings.proxyUrl,
-                advancedArgs: m.advancedArgs,
+                advancedArgs: validation.args,
                 groupTag: m.groupTag,
                 groupLabel: m.groupLabel,
             });
@@ -159,42 +221,24 @@ export async function registerDownloadPanel(
                 filenameTemplate?: string;
             };
 
-            // Step 1: URL validation
-            const urlCheck = isValidMediaUrl(m.url);
-            if (!urlCheck.ok) {
-                ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
-                    v: 1,
-                    type: 'cli-preview',
-                    error: 'Invalid URL',
-                });
-                return;
-            }
-
-            // Step 2: Sanitize advanced args
-            const argsResult = sanitizeYtDlpArgs(m.advancedArgs ?? []);
-            if (!argsResult.ok) {
-                ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
-                    v: 1,
-                    type: 'cli-preview',
-                    error: `Denied flag(s): ${argsResult.rejected.join(', ')}`,
-                });
-                return;
-            }
-
-            // Step 3: Sanitize filename template
+            // Shared validation — same pipeline as enqueue handlers
             const settings = state.getSettingsSnapshot();
             const template = m.filenameTemplate || settings.filenameTemplate || '%(title)s.%(ext)s';
-            const templateResult = sanitizeFilenameTemplate(template);
-            if (!templateResult.ok) {
+
+            const validation = preValidateEnqueueArgs(ctx, m.url, {
+                filenameTemplate: template,
+                advancedArgs: m.advancedArgs,
+            });
+            if (!validation.ok) {
                 ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                     v: 1,
                     type: 'cli-preview',
-                    error: `Invalid filename template: ${templateResult.reason}`,
+                    error: validation.error,
                 });
                 return;
             }
 
-            // Step 4: Validate output directory
+            // Validate output directory
             const dirResult = validateOutputDir(settings.outputDir);
             if (!dirResult.ok) {
                 ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
@@ -205,16 +249,16 @@ export async function registerDownloadPanel(
                 return;
             }
 
-            // Step 5: Build args using downloader's buildYtdlpArgs
+            // Build args using downloader's buildYtdlpArgs with validated values
             const args = downloader.buildYtdlpArgs(
                 { url: m.url, format: m.format, quality: m.quality },
                 {
                     format: m.format,
                     quality: m.quality,
                     outputDir: dirResult.resolved,
-                    filenameTemplate: templateResult.template,
+                    filenameTemplate: validation.template,
                     proxyUrl: m.proxyUrl || settings.proxyUrl,
-                    advancedArgs: argsResult.ok ? argsResult.args : [],
+                    advancedArgs: validation.args,
                 },
             );
 
