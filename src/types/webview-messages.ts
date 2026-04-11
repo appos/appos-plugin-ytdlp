@@ -293,9 +293,11 @@ export function parseInbound(raw: unknown): PanelInboundMessage | null {
         return raw as PanelInboundMessage;
     }
 
-    // Malformed envelope — log and drop
+    // Malformed envelope — log redacted summary only (payloads may contain
+    // sensitive fields like proxyUrl or advancedArgs)
     if (typeof raw === 'object' && raw !== null) {
-        console.warn('[yt-dlp] Dropped malformed inbound message: missing v:1 or type', raw);
+        const keys = Object.keys(raw as Record<string, unknown>).join(', ');
+        console.warn(`[yt-dlp] Dropped malformed inbound message: missing v:1 or type (keys: ${keys})`);
     } else {
         console.warn('[yt-dlp] Dropped non-object inbound message:', typeof raw);
     }

@@ -10,6 +10,7 @@ import type { ParsedErrorCategory } from './types/plugin-state';
 
 export const PLUGIN_ID = 'space.appos.ytdlp';
 export const PLUGIN_NAME = 'yt-dlp Media Downloader';
+export const DEFAULT_OUTPUT_DIR = '~/Downloads/yt-dlp/';
 export const CACHE_NAMESPACE = 'ytdlp';
 export const MAX_CACHE_SIZE_MB = 50;
 

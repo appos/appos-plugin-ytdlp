@@ -21,7 +21,7 @@
  * @returns {{ v: 1, type: string } & Record<string, unknown>}
  */
 export function msg(type, payload = {}) {
-    return { v: 1, type, ...payload };
+    return { ...payload, v: 1, type };
 }
 
 /**
@@ -60,6 +60,8 @@ export function validateInbound(raw) {
         return /** @type {PanelOutboundMessage} */ (payload);
     }
 
-    console.warn('[yt-dlp webview] Dropped malformed inbound message:', raw);
+    // Log only top-level keys to avoid leaking sensitive payload fields
+    const keys = (typeof raw === 'object' && raw !== null) ? Object.keys(raw).join(',') : typeof raw;
+    console.warn('[yt-dlp webview] Dropped malformed inbound message (keys: ' + keys + ')');
     return null;
 }
