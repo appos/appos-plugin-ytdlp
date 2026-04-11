@@ -241,7 +241,11 @@ export async function registerDownloadPanel(
         const handler = formHandlers[parsed.type];
         if (handler) {
             Promise.resolve(handler(parsed)).catch((err) => {
-                console.error(`[yt-dlp] Handler "${parsed.type}" threw:`, err);
+                // Log redacted summary — never include raw error which may
+                // contain user URLs, proxy credentials, or custom args
+                const errName = err instanceof Error ? err.constructor.name : 'unknown';
+                console.error(`[yt-dlp] Handler "${parsed.type}" failed (${errName})`);
+
                 // Send fallback error payloads so the webview recovers visibly
                 if (parsed.type === 'probe-url') {
                     const url = (parsed as any).url ?? '';
@@ -257,6 +261,11 @@ export async function registerDownloadPanel(
                         type: 'cli-preview',
                         error: 'Internal error generating preview',
                     });
+                } else if (parsed.type === 'queue-download' || parsed.type === 'queue-playlist') {
+                    ctx.feedback.toast(
+                        'Download failed to enqueue \u2014 please try again',
+                        { kind: 'error' },
+                    );
                 }
             });
         }

@@ -190,9 +190,11 @@ function updateSubmitState() {
 
 // Clear probe-derived state immediately on every keystroke so stale
 // metadata/playlist is not actionable during the debounce window.
+// Set pending immediately (not after debounce) to close the bypass window.
 urlInput.addEventListener('input', () => {
     clearProbeState();
-    probeState = 'idle';
+    const hasUrl = !!urlInput.value.trim();
+    probeState = hasUrl ? 'pending' : 'idle';
     probeStatus.textContent = '';
     probeStatus.className = 'yt-probe-status';
     updateSubmitState();
@@ -200,8 +202,7 @@ urlInput.addEventListener('input', () => {
 
 const cleanupUrlDebounce = debouncedInput(urlInput, 500, (url) => {
     if (!url.trim()) return;
-    probeState = 'pending';
-    updateSubmitState();
+    // probeState is already 'pending' from the input handler
     probeStatus.textContent = 'Probing\u2026';
     probeStatus.className = 'yt-probe-status';
     bridge.send(msg('probe-url', { url: url.trim() }));
