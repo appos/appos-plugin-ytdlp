@@ -212,6 +212,50 @@ function makeQueueFields(url: string): any {
         assert.equal(lib[0].id, 'good-lib');
     });
 
+    // ── Test: queue entries with ~/relative outputDir are dropped ──
+
+    await testAsync('queue entries with tilde or relative outputDir are dropped', async () => {
+        const ctx = createMockCtx({
+            'ytdlp:queue': [
+                { id: 'tilde', url: 'https://t.com', status: 'queued', progress: 0, request: { format: 'best', quality: 'best', outputDir: '~/Downloads', filenameTemplate: '%(title)s.%(ext)s', archivePath: '~/Downloads/.ytdlp-archive', tempDir: '~/Downloads/.ytdlp-temp' } },
+                { id: 'relative', url: 'https://r.com', status: 'queued', progress: 0, request: { format: 'best', quality: 'best', outputDir: 'downloads', filenameTemplate: '%(title)s.%(ext)s', archivePath: 'downloads/.ytdlp-archive', tempDir: 'downloads/.ytdlp-temp' } },
+                { id: 'absolute', url: 'https://a.com', status: 'queued', progress: 0, request: { format: 'best', quality: 'best', outputDir: '/tmp', filenameTemplate: '%(title)s.%(ext)s', archivePath: '/tmp/.ytdlp-archive', tempDir: '/tmp/.ytdlp-temp' } },
+            ],
+        });
+
+        await initState(ctx);
+
+        const q = getQueue();
+        assert.equal(q.length, 1, 'only absolute-path entry survives');
+        assert.equal(q[0].id, 'absolute');
+    });
+
+    // ── Test: library entries with malformed existing request are repaired ─
+
+    await testAsync('library entries with malformed existing request get repaired from filePath', async () => {
+        const ctx = createMockCtx({
+            'ytdlp:library': [
+                {
+                    id: 'bad-req', sourceUrl: 'https://example.com', fileUrl: 'file:///data/vids/test.mp4',
+                    filePath: '/data/vids/test.mp4', title: 'Bad Request', favorite: false,
+                    request: { format: 'mp4', quality: '1080p', outputDir: '', filenameTemplate: '', archivePath: '', tempDir: '' },
+                },
+            ],
+        });
+
+        await initState(ctx);
+
+        const lib = getLibrary();
+        assert.equal(lib.length, 1, 'entry survives with repaired request');
+        const req = lib[0].request;
+        assert.equal(req.outputDir, '/data/vids', 'outputDir derived from filePath');
+        assert.equal(req.archivePath, '/data/vids/.ytdlp-archive');
+        assert.equal(req.tempDir, '/data/vids/.ytdlp-temp');
+        // Preserves original format/quality from the existing request
+        assert.equal(req.format, 'mp4', 'preserves original format');
+        assert.equal(req.quality, '1080p', 'preserves original quality');
+    });
+
     // ── Test: enqueue appends and notifies subscribers ─────────────
 
     await testAsync('enqueue appends and notifies subscribers', async () => {

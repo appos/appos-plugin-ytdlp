@@ -103,6 +103,26 @@ function hasTimers(): boolean {
     return typeof setTimeout === 'function';
 }
 
+/**
+ * Validate a persisted QueueRequestSnapshot for completeness and safety.
+ *
+ * All six fields must be non-empty strings. Path fields (`outputDir`,
+ * `archivePath`, `tempDir`) must be absolute POSIX paths (start with `/`)
+ * to ensure raw `~` or relative paths never reach the shell.
+ */
+function isValidRequestSnapshot(req: unknown): boolean {
+    if (!req || typeof req !== 'object') return false;
+    const r = req as Record<string, unknown>;
+    return (
+        typeof r.format === 'string' && r.format !== '' &&
+        typeof r.quality === 'string' && r.quality !== '' &&
+        typeof r.outputDir === 'string' && r.outputDir !== '' && (r.outputDir as string).startsWith('/') &&
+        typeof r.filenameTemplate === 'string' && r.filenameTemplate !== '' &&
+        typeof r.archivePath === 'string' && r.archivePath !== '' && (r.archivePath as string).startsWith('/') &&
+        typeof r.tempDir === 'string' && r.tempDir !== '' && (r.tempDir as string).startsWith('/')
+    );
+}
+
 // ── Public API ─────────────────────────────────────────────────────
 
 /**
@@ -139,11 +159,12 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
     const rawLibraryArr = Array.isArray(rawLibrary) ? (rawLibrary as LibraryEntry[]) : [];
     history = Array.isArray(rawHistory) ? (rawHistory as string[]) : [];
 
-    // Migrate: drop stale queue entries that lack a complete `QueueRequestSnapshot`.
-    // The downloader's `runOne()` reads all snapshot fields to build argv — a
-    // partially-migrated row would produce broken yt-dlp invocations (e.g.
-    // `-o undefined`, missing archive path). Only entries with the full shape
-    // are safe to resume.
+    // ── Queue migration ─────────────────────────────────────────────
+    // Drop entries that lack a fully valid QueueRequestSnapshot.
+    // The downloader's `runOne()` reads all snapshot fields to build argv
+    // — a partially-migrated or tilde-prefixed row would produce broken
+    // yt-dlp invocations. Only entries with absolute paths and all
+    // required fields are safe to resume.
     const validEntries: QueueEntry[] = [];
     let droppedCount = 0;
     for (const entry of rawQueueArr) {
@@ -152,12 +173,7 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
             typeof entry === 'object' &&
             entry.request &&
             typeof entry.request === 'object' &&
-            typeof entry.request.format === 'string' && entry.request.format !== '' &&
-            typeof entry.request.quality === 'string' && entry.request.quality !== '' &&
-            typeof entry.request.outputDir === 'string' && entry.request.outputDir !== '' &&
-            typeof entry.request.filenameTemplate === 'string' && entry.request.filenameTemplate !== '' &&
-            typeof entry.request.archivePath === 'string' && entry.request.archivePath !== '' &&
-            typeof entry.request.tempDir === 'string' && entry.request.tempDir !== ''
+            isValidRequestSnapshot(entry.request)
         ) {
             validEntries.push(entry);
         } else {
@@ -171,10 +187,11 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
     }
     queue = validEntries;
 
-    // Migrate: drop stale library entries that lack required fields.
-    // The rewritten downloader's archive-skip reconciliation reads
-    // filePath, fileUrl, and sourceUrl — legacy rows missing these
-    // fields would produce undefined references at runtime.
+    // ── Library migration ─────────────────────────────────────────────
+    // Drop entries missing required display fields (filePath, fileUrl,
+    // sourceUrl). For entries that pass display validation, ensure the
+    // `request` snapshot is valid — backfill or repair from filePath
+    // when missing or malformed so redownload works.
     const validLibEntries: LibraryEntry[] = [];
     let droppedLibCount = 0;
     for (const entry of rawLibraryArr) {
@@ -186,18 +203,21 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
             typeof entry.fileUrl === 'string' &&
             typeof entry.sourceUrl === 'string'
         ) {
-            // Backfill request snapshot from file path if missing (legacy entries).
-            // Derives outputDir from the file's parent directory so redownload
-            // targets a valid absolute path. archivePath/tempDir follow the
-            // canonical layout under outputDir.
-            if (!entry.request || typeof entry.request !== 'object') {
+            // Validate or rebuild request snapshot from filePath parent dir.
+            // Covers: missing request, existing request with empty/relative
+            // paths, or any other malformed snapshot shape.
+            if (
+                !entry.request ||
+                typeof entry.request !== 'object' ||
+                !isValidRequestSnapshot(entry.request)
+            ) {
                 const lastSlash = entry.filePath.lastIndexOf('/');
                 const derivedDir = lastSlash > 0 ? entry.filePath.slice(0, lastSlash) : '/';
                 (entry as LibraryEntry).request = {
-                    format: 'best',
-                    quality: 'best',
+                    format: (entry.request as any)?.format || 'best',
+                    quality: (entry.request as any)?.quality || 'best',
                     outputDir: derivedDir,
-                    filenameTemplate: '%(title)s.%(ext)s',
+                    filenameTemplate: (entry.request as any)?.filenameTemplate || '%(title)s.%(ext)s',
                     archivePath: `${derivedDir}/.ytdlp-archive`,
                     tempDir: `${derivedDir}/.ytdlp-temp`,
                 };
