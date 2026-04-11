@@ -229,31 +229,26 @@ function createContextMenu(item) {
 
         const li = document.createElement('li');
         li.className = 'yt-ctx-menu__item' + (action.destructive ? ' yt-ctx-menu__item--danger' : '');
-        li.setAttribute('tabindex', '0');
-        li.textContent = action.label;
 
-        const handleAction = (e) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'yt-ctx-menu__btn';
+        btn.textContent = action.label;
+
+        btn.addEventListener('click', (e) => {
             e.stopPropagation();
             details.open = false;
 
             if (action.type === 'delete-item-disk') {
-                // Show in-panel confirmation dialog
                 showDeleteConfirm(item);
             } else if (action.type === 'delete-item') {
                 bridge.send(msg('delete-item', { id: item.id }));
             } else {
                 bridge.send(msg(action.type, { id: item.id }));
             }
-        };
-
-        li.addEventListener('click', handleAction);
-        li.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                handleAction(e);
-            }
         });
 
+        li.appendChild(btn);
         list.appendChild(li);
     }
 
@@ -713,6 +708,7 @@ function renderVirtualList(filtered) {
      * Render the visible window based on current scroll position.
      */
     function renderWindow() {
+        closeOpenMenus();
         const scrollTop = container.scrollTop;
         const viewportHeight = container.clientHeight;
 

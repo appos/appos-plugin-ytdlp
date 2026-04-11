@@ -331,24 +331,37 @@ body {
 }
 
 .yt-ctx-menu__item {
+    list-style: none;
+}
+
+.yt-ctx-menu__btn {
+    display: block;
+    inline-size: 100%;
     padding-block: 6px;
     padding-inline: 12px;
     font-size: 12px;
     color: var(--twopanez-text);
+    background: none;
+    border: none;
     cursor: pointer;
     white-space: nowrap;
+    text-align: start;
+    font-family: inherit;
 }
 
-.yt-ctx-menu__item:hover {
+.yt-ctx-menu__btn:hover,
+.yt-ctx-menu__btn:focus-visible {
     background: var(--twopanez-accent);
     color: var(--twopanez-bg);
+    outline: none;
 }
 
-.yt-ctx-menu__item--danger {
+.yt-ctx-menu__item--danger .yt-ctx-menu__btn {
     color: var(--twopanez-accent-error);
 }
 
-.yt-ctx-menu__item--danger:hover {
+.yt-ctx-menu__item--danger .yt-ctx-menu__btn:hover,
+.yt-ctx-menu__item--danger .yt-ctx-menu__btn:focus-visible {
     background: var(--twopanez-accent-error);
     color: var(--twopanez-text);
 }
