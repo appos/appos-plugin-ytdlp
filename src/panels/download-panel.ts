@@ -387,13 +387,16 @@ export async function registerDownloadPanel(
             let parentUrl: string | null = null;
 
             if (entry.finalFileUrl) {
-                // Derive parent from the canonical file URL (handles encoding)
+                // Derive parent from the canonical file URL (handles encoding).
+                // Only trust file: protocol — other schemes must not reach openInPane.
                 try {
                     const fileUrl = new URL(entry.finalFileUrl);
-                    const pathParts = fileUrl.pathname.split('/');
-                    pathParts.pop(); // remove filename
-                    fileUrl.pathname = pathParts.join('/');
-                    parentUrl = fileUrl.href;
+                    if (fileUrl.protocol === 'file:') {
+                        const pathParts = fileUrl.pathname.split('/');
+                        pathParts.pop(); // remove filename
+                        fileUrl.pathname = pathParts.join('/');
+                        parentUrl = fileUrl.href;
+                    }
                 } catch {
                     // Malformed URL — fall through to path-based approach
                 }
@@ -521,9 +524,13 @@ export async function registerDownloadPanel(
         }
     });
 
-    // Return disposer — clean up the queue-update subscription
+    // Return disposer — clean up the queue-update subscription.
+    // Guard clearTimeout for runtimes without timer APIs (the no-timer
+    // fallback never sets throttleTimer, so this is purely defensive).
     return () => {
-        clearTimeout(throttleTimer);
+        if (typeof clearTimeout === 'function' && throttleTimer !== undefined) {
+            clearTimeout(throttleTimer);
+        }
         unsubscribeQueue();
     };
 }
