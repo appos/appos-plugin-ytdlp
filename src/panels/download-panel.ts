@@ -361,10 +361,13 @@ export async function registerDownloadPanel(
         },
 
         'clear-completed': () => {
-            for (const entry of state.getQueue()) {
-                if (entry.status === 'complete' || entry.status === 'failed' || entry.status === 'cancelled') {
-                    state.removeQueueEntry(entry.id);
-                }
+            // Snapshot IDs first — removeQueueEntry mutates the live array,
+            // so iterating and removing in the same pass can skip entries.
+            const ids = state.getQueue()
+                .filter((e) => e.status === 'complete' || e.status === 'failed' || e.status === 'cancelled')
+                .map((e) => e.id);
+            for (const id of ids) {
+                state.removeQueueEntry(id);
             }
         },
 
@@ -376,15 +379,37 @@ export async function registerDownloadPanel(
             const m = msg as PanelInboundMessage & { id: string };
             if (typeof m.id !== 'string' || !m.id) return;
 
-            // Look up the queue entry for its final path
+            // Prefer finalFileUrl (already a well-formed file:// URL) from the
+            // queue entry, falling back to constructing one from finalFilePath.
             const entry = state.getQueue().find((e) => e.id === m.id);
-            const filePath = entry?.finalFilePath;
-            if (!filePath) return;
+            if (!entry) return;
 
-            // Extract parent directory and open in the Files pane
-            const lastSlash = filePath.lastIndexOf('/');
-            const parentDir = lastSlash > 0 ? filePath.slice(0, lastSlash) : '/';
-            ctx.ui.openInPane(`file://${parentDir}`, { pane: 'right' });
+            let parentUrl: string | null = null;
+
+            if (entry.finalFileUrl) {
+                // Derive parent from the canonical file URL (handles encoding)
+                try {
+                    const fileUrl = new URL(entry.finalFileUrl);
+                    const pathParts = fileUrl.pathname.split('/');
+                    pathParts.pop(); // remove filename
+                    fileUrl.pathname = pathParts.join('/');
+                    parentUrl = fileUrl.href;
+                } catch {
+                    // Malformed URL — fall through to path-based approach
+                }
+            }
+
+            if (!parentUrl && entry.finalFilePath) {
+                // Build a properly-encoded file:// URL from the raw POSIX path.
+                // encodeURI handles spaces, #, %, and other special characters.
+                const lastSlash = entry.finalFilePath.lastIndexOf('/');
+                const parentDir = lastSlash > 0 ? entry.finalFilePath.slice(0, lastSlash) : '/';
+                parentUrl = 'file://' + encodeURI(parentDir);
+            }
+
+            if (parentUrl) {
+                ctx.ui.openInPane(parentUrl, { pane: 'right' });
+            }
         },
     };
 

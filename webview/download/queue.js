@@ -162,6 +162,7 @@ function renderRow(entry, el) {
         });
     }
 
+    el.setAttribute('data-key', entry.id);
     el.setAttribute('data-id', entry.id);
     el.setAttribute('data-status', entry.status);
 
