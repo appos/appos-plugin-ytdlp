@@ -56,9 +56,7 @@ src/
 ├── core/
 │   ├── state.ts         # Central state (Cache API backed)
 │   └── error-parser.ts  # stderr → human-readable messages
-├── panels/
-│   ├── download-panel.ts  # WebView: URL input + format selection + queue
-│   └── library-panel.ts   # WebView: media library
+├── panels/                  # WebView panel registration (added by fn-2.10/fn-2.12)
 ├── services/
 │   ├── downloader.ts    # Shell execution + progress parsing
 │   ├── metadata-service.ts  # yt-dlp --dump-json probing
@@ -77,8 +75,8 @@ This plugin is designed as a **reference implementation** for the AppOS Plugin S
 
 | API | How it's used |
 |-----|--------------|
-| `registerWebPanel()` | Three custom React panels with bidirectional messaging |
-| `pipeShellToWebPanel()` | Direct CLI output streaming to the queue dashboard |
+| `registerWebPanel()` | Two WebView panels (download + library) with bidirectional messaging |
+| `pipeShellToWebPanel()` | Direct CLI output streaming to the download panel |
 | `shell.execute()` with `onData` | Real-time progress parsing from yt-dlp |
 | `workspaces.register()` | Full window layout mixing webviews + native panes |
 | `menubar.register()` | Background download status with badge count |

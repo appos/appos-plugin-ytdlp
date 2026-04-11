@@ -8,4 +8,4 @@ dist/
 AGENTS.md
 CLAUDE.md
 
-/scripts
+# /scripts — unignored for smoke test (scripts/smoke.mjs)
