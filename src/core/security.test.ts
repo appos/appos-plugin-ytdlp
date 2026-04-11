@@ -217,6 +217,16 @@ test('rejects mailto: scheme', () => {
     assert.equal(result.ok, false);
 });
 
+test('rejects malformed https URL (scheme only)', () => {
+    const result = isValidMediaUrl('https://');
+    assert.equal(result.ok, false);
+});
+
+test('rejects malformed http URL with spaces', () => {
+    const result = isValidMediaUrl('https://exa mple.com');
+    assert.equal(result.ok, false);
+});
+
 // ── sanitizeFilenameTemplate: accepted templates ───────────────────
 
 test('accepts canonical default template', () => {

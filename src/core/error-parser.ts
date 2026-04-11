@@ -19,11 +19,14 @@ import type { ParsedError, ParsedErrorCategory } from '../types/plugin-state';
 // First match wins. The `message` is user-facing (non-technical).
 // The `suggestion` is a next-step hint for the UI.
 
+/**
+ * Pattern entry. `recoverable` is NOT stored here — it is derived from
+ * `isRecoverable(category)` at runtime so there is a single source of truth.
+ */
 interface ErrorPattern {
     pattern: RegExp;
     category: ParsedErrorCategory;
     message: string;
-    recoverable: boolean;
     suggestion: string | null;
 }
 
@@ -35,7 +38,6 @@ const ERROR_PATTERNS: ErrorPattern[] = [
         pattern: /DRM\s*protect|purchased\s+content/i,
         category: 'drm',
         message: 'This content uses DRM protection and cannot be downloaded.',
-        recoverable: false,
         suggestion: 'This is a limitation of the source, not a bug.',
     },
 
@@ -46,7 +48,6 @@ const ERROR_PATTERNS: ErrorPattern[] = [
         pattern: /geo[- ]?restrict|not available in your country|blocked in your region/i,
         category: 'geo',
         message: 'This content is not available in your region.',
-        recoverable: true,
         suggestion: 'Try enabling geo-bypass in Advanced settings, or configure a proxy.',
     },
 
@@ -56,7 +57,6 @@ const ERROR_PATTERNS: ErrorPattern[] = [
         pattern: /sign\s+in|authenticat|login\s+required|cookies/i,
         category: 'auth',
         message: 'This content requires authentication.',
-        recoverable: false,
         suggestion: 'Authentication support coming in a future update.',
     },
 
@@ -66,7 +66,6 @@ const ERROR_PATTERNS: ErrorPattern[] = [
         pattern: /429|rate\s*limit|too many requests/i,
         category: 'rate_limit',
         message: 'The source site is rate-limiting requests.',
-        recoverable: true,
         suggestion: 'Wait a few minutes and try again. The download will auto-retry.',
     },
 
@@ -76,7 +75,6 @@ const ERROR_PATTERNS: ErrorPattern[] = [
         pattern: /network|connection|timed?\s*out|DNS|SSL|ENETUNREACH|ECONNREFUSED/i,
         category: 'network',
         message: 'Network error — check your internet connection.',
-        recoverable: true,
         suggestion: 'Check your connection and retry.',
     },
 
@@ -86,7 +84,6 @@ const ERROR_PATTERNS: ErrorPattern[] = [
         pattern: /No space left|disk full|ENOSPC/i,
         category: 'disk_full',
         message: 'Not enough disk space to complete the download.',
-        recoverable: true,
         suggestion: 'Free up disk space and retry.',
     },
 
@@ -98,7 +95,6 @@ const ERROR_PATTERNS: ErrorPattern[] = [
         pattern: /already been downloaded|has already been recorded|Resuming download/i,
         category: 'partial',
         message: 'Download was partially completed.',
-        recoverable: true,
         suggestion: 'The download can be resumed automatically.',
     },
 
@@ -109,7 +105,6 @@ const ERROR_PATTERNS: ErrorPattern[] = [
         pattern: /Unsupported URL|is not a valid URL|no suitable InfoExtractor/i,
         category: 'invalid_url',
         message: 'This URL is not supported by yt-dlp.',
-        recoverable: false,
         suggestion: 'Check the supported sites list at https://github.com/yt-dlp/yt-dlp/blob/master/supportedsites.md',
     },
 
@@ -121,7 +116,6 @@ const ERROR_PATTERNS: ErrorPattern[] = [
         pattern: /unavailable|private video|removed by uploader|video is no longer available/i,
         category: 'unknown',
         message: 'This video is unavailable or has been removed.',
-        recoverable: false,
         suggestion: null,
     },
 
@@ -131,7 +125,6 @@ const ERROR_PATTERNS: ErrorPattern[] = [
         pattern: /command not found|No such file|DEPENDENCY_MISSING/i,
         category: 'dependency_missing',
         message: 'A required tool is not installed.',
-        recoverable: true,
         suggestion: 'Check the Dependencies panel in the sidebar.',
     },
 ];
@@ -181,7 +174,7 @@ export function parseYtDlpError(stderr: string, opts?: ParseErrorOpts): ParsedEr
                 category: pattern.category,
                 message: pattern.message,
                 raw: safeRaw,
-                recoverable: pattern.recoverable,
+                recoverable: isRecoverable(pattern.category),
                 ...(opts?.tool !== undefined ? { tool: opts.tool } : {}),
                 ...(opts?.exitCode !== undefined ? { exitCode: opts.exitCode } : {}),
             };

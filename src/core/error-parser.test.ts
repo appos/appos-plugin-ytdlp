@@ -35,7 +35,7 @@ test('DRM purchased content', () => {
 test('geo-restricted content', () => {
     const result = parseYtDlpError('ERROR: The video is not available in your country');
     assert.equal(result.category, 'geo');
-    assert.equal(result.recoverable, true);
+    assert.equal(result.recoverable, false);
 });
 
 test('geo blocked in your region', () => {
@@ -94,7 +94,7 @@ test('network: SSL', () => {
 test('disk_full: no space left', () => {
     const result = parseYtDlpError('ERROR: No space left on device');
     assert.equal(result.category, 'disk_full');
-    assert.equal(result.recoverable, true);
+    assert.equal(result.recoverable, false);
 });
 
 test('disk_full: ENOSPC', () => {

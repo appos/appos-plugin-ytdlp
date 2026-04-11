@@ -180,8 +180,9 @@ export function isValidMediaUrl(url: string): UrlValidOk | UrlValidFail {
         return { ok: false, reason: 'URL contains control characters' };
     }
 
-    // Scheme check — only http and https are allowed
-    // Try the URL constructor first for robust parsing
+    // Scheme check — only http and https are allowed.
+    // Use the URL constructor for robust parsing. If it throws, the URL
+    // is malformed and should be rejected (not accepted via a fallback).
     try {
         const parsed = new URL(url);
         const scheme = parsed.protocol.toLowerCase();
@@ -189,11 +190,7 @@ export function isValidMediaUrl(url: string): UrlValidOk | UrlValidFail {
             return { ok: false, reason: `Unsupported URL scheme: ${scheme.replace(/:$/, '')}` };
         }
     } catch {
-        // URL constructor failed — fall back to simple scheme prefix check
-        const lower = url.toLowerCase();
-        if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
-            return { ok: false, reason: 'URL must start with http:// or https://' };
-        }
+        return { ok: false, reason: 'Invalid URL' };
     }
 
     return { ok: true };
