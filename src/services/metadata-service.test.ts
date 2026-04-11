@@ -96,9 +96,13 @@ const CANNED_PLAYLIST_JSON = JSON.stringify({
 
     console.log('metadata-service tests\n');
 
-    // 1. Normal video URL → { kind: 'video' }
-    await test('normal video URL returns video branch', async () => {
-        const shellStub = async () => ({ exitCode: 0, stdout: CANNED_VIDEO_JSON, stderr: '' });
+    // 1. Normal video URL → { kind: 'video' } + assert shell args
+    await test('normal video URL returns video branch with correct shell args', async () => {
+        let capturedOpts: Record<string, unknown> | null = null;
+        const shellStub = async (opts: Record<string, unknown>) => {
+            capturedOpts = opts;
+            return { exitCode: 0, stdout: CANNED_VIDEO_JSON, stderr: '' };
+        };
         const ctx = makeCtx(shellStub);
         const result = await probeUrl(ctx as never, 'https://www.youtube.com/watch?v=abc123');
 
@@ -111,6 +115,18 @@ const CANNED_PLAYLIST_JSON = JSON.stringify({
             assert.equal(result.formats[0].formatId, '22');
             assert.equal(result.formats[0].label, '720p mp4');
         }
+
+        // Assert shell was called with options-object (not positional args)
+        assert.ok(capturedOpts, 'shell.execute should have been called');
+        assert.equal(capturedOpts!.command, 'yt-dlp');
+        assert.equal(capturedOpts!.timeout, 30);
+        assert.equal(capturedOpts!.cwd, '/tmp/ytdlp-test');
+        const args = capturedOpts!.args as string[];
+        assert.ok(args.includes('--ignore-config'), 'args must include --ignore-config');
+        assert.ok(args.includes('--dump-json'), 'args must include --dump-json');
+        assert.ok(args.includes('--no-playlist'), 'args must include --no-playlist');
+        assert.ok(args.includes('--skip-download'), 'args must include --skip-download');
+        assert.ok(args.includes('https://www.youtube.com/watch?v=abc123'), 'args must include the URL');
     });
 
     // 2. list= without v= → { kind: 'playlist' } with NO CLI call
@@ -229,6 +245,52 @@ const CANNED_PLAYLIST_JSON = JSON.stringify({
             assert.equal(result.kind, 'playlist', `Expected playlist for ${testUrl}`);
             assert.equal(shellCalled, false, `Shell should NOT be called for ${testUrl}`);
         }
+    });
+
+    // 10. youtu.be/<id>?list=... is NOT treated as playlist (ambiguous — spawns yt-dlp)
+    await test('youtu.be/<id>?list= is ambiguous, spawns yt-dlp', async () => {
+        let shellCalled = false;
+        const shellStub = async () => {
+            shellCalled = true;
+            return { exitCode: 0, stdout: CANNED_VIDEO_JSON, stderr: '' };
+        };
+        const ctx = makeCtx(shellStub);
+        const result = await probeUrl(ctx as never, 'https://youtu.be/abc123?list=PLtest');
+
+        assert.equal(shellCalled, true, 'Shell SHOULD be called for youtu.be/<id>?list=');
+        assert.equal(result.kind, 'video');
+    });
+
+    // 11. /shorts/<id>?list=... is NOT treated as playlist (ambiguous)
+    await test('YouTube /shorts/<id>?list= is ambiguous, spawns yt-dlp', async () => {
+        let shellCalled = false;
+        const shellStub = async () => {
+            shellCalled = true;
+            return { exitCode: 0, stdout: CANNED_VIDEO_JSON, stderr: '' };
+        };
+        const ctx = makeCtx(shellStub);
+        const result = await probeUrl(ctx as never, 'https://www.youtube.com/shorts/abc123?list=PLtest');
+
+        assert.equal(shellCalled, true, 'Shell SHOULD be called for /shorts/<id>?list=');
+        assert.equal(result.kind, 'video');
+    });
+
+    // 12. Non-YouTube playlist false positive prevention (redirect URL in query)
+    await test('redirect URL containing playlist host is NOT a false positive', async () => {
+        let shellCalled = false;
+        const shellStub = async () => {
+            shellCalled = true;
+            return { exitCode: 0, stdout: CANNED_VIDEO_JSON, stderr: '' };
+        };
+        const ctx = makeCtx(shellStub);
+        const result = await probeUrl(
+            ctx as never,
+            'https://example.com/redirect?next=https://soundcloud.com/a/sets/b',
+        );
+
+        // Should NOT match SoundCloud pattern — the hostname is example.com
+        assert.equal(shellCalled, true, 'Shell SHOULD be called (not a real SoundCloud URL)');
+        assert.equal(result.kind, 'video');
     });
 
     // Summary

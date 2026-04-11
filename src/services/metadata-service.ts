@@ -60,12 +60,27 @@ export type ProbeResult = ProbeVideo | ProbePlaylist | ProbeError;
 // Ambiguous cases (YouTube `list=` + `v=`) fall through to yt-dlp
 // with `--no-playlist`, which resolves to the single video.
 
-/** Playlist heuristic patterns for non-YouTube sites. */
-const PLAYLIST_PATH_PATTERNS: RegExp[] = [
-    /twitch\.tv\/[^/]+\/videos/i,
-    /vimeo\.com\/channels\//i,
-    /soundcloud\.com\/[^/]+\/sets\//i,
+/**
+ * Non-YouTube playlist heuristics keyed by hostname suffix → path matcher.
+ * Matched against `parsed.hostname` and `parsed.pathname` only — never the
+ * full URL string — to avoid false positives from query/redirect URLs.
+ */
+const NON_YT_PLAYLIST_RULES: Array<{
+    hostSuffix: string;
+    pathMatch: (pathname: string) => boolean;
+}> = [
+    // twitch.tv/<user>/videos — path ends with /videos
+    { hostSuffix: 'twitch.tv', pathMatch: (p) => /\/videos\/?$/.test(p) },
+    // vimeo.com/channels/<name> — path starts with /channels/
+    { hostSuffix: 'vimeo.com', pathMatch: (p) => p.startsWith('/channels/') },
+    // soundcloud.com/<user>/sets/<name> — /sets/ segment anywhere in path
+    { hostSuffix: 'soundcloud.com', pathMatch: (p) => /\/sets\//.test(p) },
 ];
+
+/** Check if hostname ends with (or equals) the given suffix. */
+function hostMatches(hostname: string, suffix: string): boolean {
+    return hostname === suffix || hostname.endsWith('.' + suffix);
+}
 
 /**
  * Test whether a URL is unambiguously a playlist.
@@ -73,23 +88,39 @@ const PLAYLIST_PATH_PATTERNS: RegExp[] = [
  * Returns the playlist URL if detected, or `null` to fall through to yt-dlp.
  * YouTube URLs with both `list=` and `v=` are AMBIGUOUS and return `null`
  * — yt-dlp handles them with `--no-playlist`.
+ *
+ * Only the canonical `/playlist?list=...` form (no video ID in path) is
+ * short-circuited. `youtu.be/<id>?list=...`, `/shorts/<id>?list=...`,
+ * and `/live/<id>?list=...` carry a video ID in the path and are treated
+ * as ambiguous so yt-dlp resolves them with `--no-playlist`.
  */
 function detectPlaylistUrl(url: string): string | null {
     try {
         const parsed = new URL(url);
+        const host = parsed.hostname.toLowerCase();
 
-        // YouTube: list= present AND v= absent → playlist
-        if (/youtube\.com|youtu\.be/i.test(parsed.hostname)) {
+        // ── YouTube ───────────────────────────────────────────────
+        if (hostMatches(host, 'youtube.com') || hostMatches(host, 'youtu.be')) {
             const hasList = parsed.searchParams.has('list');
+            if (!hasList) return null;
+
+            // Only short-circuit when the URL is the canonical playlist page
+            // (youtube.com/playlist?list=...) — no video ID anywhere.
             const hasV = parsed.searchParams.has('v');
-            if (hasList && !hasV) return url;
-            // list + v → ambiguous, fall through
+            const isPlaylistPath = parsed.pathname === '/playlist';
+
+            if (!hasV && isPlaylistPath) return url;
+
+            // youtu.be/<id>?list=, /shorts/<id>?list=, /live/<id>?list=,
+            // /watch?v=...&list= → all ambiguous; let yt-dlp handle it.
             return null;
         }
 
-        // Other sites: path-based patterns
-        for (const pattern of PLAYLIST_PATH_PATTERNS) {
-            if (pattern.test(url)) return url;
+        // ── Non-YouTube sites ─────────────────────────────────────
+        // Match against parsed hostname + pathname only (not full URL).
+        for (const rule of NON_YT_PLAYLIST_RULES) {
+            if (!hostMatches(host, rule.hostSuffix)) continue;
+            if (rule.pathMatch(parsed.pathname)) return url;
         }
     } catch {
         // Malformed URL — let isValidMediaUrl reject it downstream
