@@ -61,34 +61,53 @@ export async function registerMenubar(ctx: PluginContext): Promise<() => void> {
     // 1. Register the menubar icon (icon-only for v1, no label).
     await ctx.menubar.register({ icon: 'arrow.down.circle' });
 
-    // 2. Wire badge updates from state changes.
-    const updateBadge = (): void => {
-        const count = computeActiveBadgeCount();
-        void ctx.menubar.setBadge(count).catch((err) => {
-            console.error('[yt-dlp] menubar.setBadge failed:', err);
+    // 2. Wire badge updates and click handler with transactional rollback.
+    //    If any step after register() throws, clean up already-acquired
+    //    resources before rethrowing so nothing leaks on partial init.
+    let stateDispose: (() => void) | null = null;
+    let clickToken: string | null = null;
+
+    try {
+        // 2a. Wire badge updates from state changes.
+        const updateBadge = (): void => {
+            const count = computeActiveBadgeCount();
+            void ctx.menubar.setBadge(count).catch((err) => {
+                console.error('[yt-dlp] menubar.setBadge failed:', err);
+            });
+        };
+
+        stateDispose = subscribeState(updateBadge);
+
+        // Set initial badge value.
+        updateBadge();
+
+        // 2b. Wire click-to-open-workspace via host event.
+        clickToken = ctx.events.subscribe('menubar.clicked', async () => {
+            try {
+                await ctx.workspaces.apply(WORKSPACE_ID);
+            } catch (err) {
+                console.error('[yt-dlp] Failed to apply workspace on menubar click:', err);
+            }
         });
-    };
-
-    const stateDispose = subscribeState(updateBadge);
-
-    // Set initial badge value.
-    updateBadge();
-
-    // 3. Wire click-to-open-workspace via host event.
-    const clickToken = ctx.events.subscribe('menubar.clicked', async () => {
-        try {
-            await ctx.workspaces.apply(WORKSPACE_ID);
-        } catch (err) {
-            console.error('[yt-dlp] Failed to apply workspace on menubar click:', err);
+    } catch (err) {
+        // Rollback: clean up any resources acquired before the failure.
+        if (stateDispose) {
+            try { stateDispose(); } catch { /* best effort */ }
         }
-    });
+        if (clickToken) {
+            try { ctx.events.unsubscribe(clickToken); } catch { /* best effort */ }
+        }
+        void ctx.menubar.remove().catch(() => { /* best effort */ });
+        throw err;
+    }
 
-    // 4. Return composite disposer.
+    // 3. Return composite disposer — each step is independently guarded
+    //    so one failure cannot prevent the remaining cleanup steps.
     return () => {
-        stateDispose();
+        try { stateDispose!(); } catch { /* best effort */ }
 
         try {
-            ctx.events.unsubscribe(clickToken);
+            ctx.events.unsubscribe(clickToken!);
         } catch {
             // best effort — host may have already cleaned up
         }
