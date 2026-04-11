@@ -127,6 +127,8 @@ interface DependencyBannerMessage extends MessageEnvelope {
 /** CLI preview response showing constructed yt-dlp command. */
 interface CliPreviewMessage extends MessageEnvelope {
     type: 'cli-preview';
+    /** Echoed from request-cli-preview to correlate response with sender. */
+    previewId: string;
     args?: string[];
     error?: string;
 }
@@ -261,6 +263,8 @@ interface RecheckDependenciesMessage extends MessageEnvelope {
 
 interface RequestCliPreviewMessage extends MessageEnvelope {
     type: 'request-cli-preview';
+    /** Caller-generated ID echoed in cli-preview for correlation. */
+    previewId: string;
     url: string;
     format: string;
     quality: string;

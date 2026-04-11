@@ -251,6 +251,7 @@ export async function registerDownloadPanel(
 
         'request-cli-preview': async (msg) => {
             const m = msg as PanelInboundMessage & {
+                previewId: string;
                 url: string;
                 format: string;
                 quality: string;
@@ -258,6 +259,8 @@ export async function registerDownloadPanel(
                 proxyUrl?: string;
                 filenameTemplate?: string;
             };
+
+            const pvId = m.previewId;
 
             // Shared validation — same pipeline as enqueue handlers
             const settings = state.getSettingsSnapshot();
@@ -271,6 +274,7 @@ export async function registerDownloadPanel(
                 ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                     v: 1,
                     type: 'cli-preview',
+                    previewId: pvId,
                     error: validation.error,
                 });
                 return;
@@ -282,6 +286,7 @@ export async function registerDownloadPanel(
                 ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                     v: 1,
                     type: 'cli-preview',
+                    previewId: pvId,
                     error: 'Output directory not set \u2014 check plugin settings',
                 });
                 return;
@@ -303,6 +308,7 @@ export async function registerDownloadPanel(
             ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                 v: 1,
                 type: 'cli-preview',
+                previewId: pvId,
                 args,
             });
         },
@@ -341,6 +347,7 @@ export async function registerDownloadPanel(
                     ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                         v: 1,
                         type: 'cli-preview',
+                        previewId: (parsed as any).previewId ?? '',
                         error: 'Internal error generating preview',
                     });
                 } else if (parsed.type === 'queue-download' || parsed.type === 'queue-playlist') {

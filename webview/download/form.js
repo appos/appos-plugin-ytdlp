@@ -124,6 +124,9 @@ function posixQuote(arg) {
     return "'" + arg.replace(/'/g, "'\\''") + "'";
 }
 
+/** Tracks the most recent CLI preview request so stale responses are ignored. */
+let activePreviewId = '';
+
 /**
  * Build and send a CLI preview request (debounced externally).
  */
@@ -131,9 +134,15 @@ function requestCliPreview() {
     const url = urlInput.value.trim();
     if (!url) {
         cliPreview.textContent = '';
+        activePreviewId = '';
         return;
     }
+    const pvId = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : 'pv-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+    activePreviewId = pvId;
     bridge.send(msg('request-cli-preview', {
+        previewId: pvId,
         url,
         format: formatSelect.value,
         quality: qualitySelect.value,
@@ -394,6 +403,9 @@ function handlePlaylistData(data) {
  * @param {object} data
  */
 function handleCliPreview(data) {
+    // Ignore stale responses from other instances or superseded requests
+    if (data.previewId && data.previewId !== activePreviewId) return;
+
     if (data.error) {
         cliPreview.textContent = `Error: ${data.error}`;
         cliPreview.className = 'yt-cli-preview yt-cli-preview--error';
