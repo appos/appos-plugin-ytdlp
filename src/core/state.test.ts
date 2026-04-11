@@ -256,6 +256,23 @@ function makeQueueFields(url: string): any {
         assert.equal(req.quality, '1080p', 'preserves original quality');
     });
 
+    // ── Test: library entries with relative filePath are dropped ────
+
+    await testAsync('library entries with relative filePath are dropped', async () => {
+        const ctx = createMockCtx({
+            'ytdlp:library': [
+                { id: 'rel-path', sourceUrl: 'https://example.com', fileUrl: 'file:///test.mp4', filePath: 'downloads/test.mp4', title: 'Relative', favorite: false },
+                { id: 'abs-path', sourceUrl: 'https://example.com', fileUrl: 'file:///tmp/test.mp4', filePath: '/tmp/test.mp4', title: 'Absolute', favorite: false },
+            ],
+        });
+
+        await initState(ctx);
+
+        const lib = getLibrary();
+        assert.equal(lib.length, 1, 'only absolute filePath entry survives');
+        assert.equal(lib[0].id, 'abs-path');
+    });
+
     // ── Test: enqueue appends and notifies subscribers ─────────────
 
     await testAsync('enqueue appends and notifies subscribers', async () => {

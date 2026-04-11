@@ -199,13 +199,13 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
             entry &&
             typeof entry === 'object' &&
             typeof entry.id === 'string' &&
-            typeof entry.filePath === 'string' &&
+            typeof entry.filePath === 'string' && entry.filePath.startsWith('/') &&
             typeof entry.fileUrl === 'string' &&
             typeof entry.sourceUrl === 'string'
         ) {
             // Validate or rebuild request snapshot from filePath parent dir.
-            // Covers: missing request, existing request with empty/relative
-            // paths, or any other malformed snapshot shape.
+            // filePath is guaranteed absolute (validated above), so the
+            // derived outputDir will also be absolute.
             if (
                 !entry.request ||
                 typeof entry.request !== 'object' ||

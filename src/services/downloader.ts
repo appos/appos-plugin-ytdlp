@@ -857,11 +857,16 @@ async function runOne(entry: QueueEntry): Promise<void> {
             // stderr — accumulate for error parsing on failure
             accumulatedStderr += chunk.data;
 
-            // Also parse complete lines for real-time tracking
+            // Parse complete stderr lines for real-time tracking.
+            // Some extractors and post-processing tools (ffmpeg) emit
+            // markers like [Merger], [ExtractAudio], [PostProcess] on stderr,
+            // and some progress lines may also arrive here.
             const data = stderrPartial + chunk.data;
             const lines = data.split('\n');
             stderrPartial = lines.pop() ?? '';
-            // stderr lines tracked via accumulatedStderr for parseYtDlpError
+            for (const line of lines) {
+                processStdoutLine(line);
+            }
         }
     };
 
