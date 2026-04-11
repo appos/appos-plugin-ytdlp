@@ -38,19 +38,30 @@ import { registerSmartFolders } from './smart-folders/filters';
     await initState(ctx);
 
     // 2. Check output directory configuration
-    const outputDir = ctx.settings.get('outputDir') as string | null;
+    let outputDir = (ctx.settings.get('outputDir') as string | null)?.trim() || '';
+
+    // Migrate from legacy key if current is empty
     if (!outputDir) {
-        // Migrate from legacy key if available
-        const legacyDir = ctx.settings.get('outputDirectory') as string | null;
+        const legacyDir = (ctx.settings.get('outputDirectory') as string | null)?.trim() || '';
         if (legacyDir) {
-            ctx.settings.set('outputDir', legacyDir);
-        } else {
-            await ctx.feedback.toast(
-                'Please set your download directory in plugin settings before downloading.',
-                { kind: 'warning' },
-            );
-            ctx.settings.openUI();
+            outputDir = legacyDir;
         }
+    }
+
+    // Validate: must be an absolute path (no ~ prefix, no relative paths)
+    const isValidAbsolutePath = outputDir.startsWith('/');
+    if (isValidAbsolutePath) {
+        ctx.settings.set('outputDir', outputDir);
+    } else {
+        // Clear any invalid value so the user is prompted
+        if (outputDir) {
+            ctx.settings.set('outputDir', '');
+        }
+        await ctx.feedback.toast(
+            'Please set your download directory (absolute path) in plugin settings before downloading.',
+            { kind: 'warning' },
+        );
+        ctx.settings.openUI();
     }
 
     // 3. Register workspace template
