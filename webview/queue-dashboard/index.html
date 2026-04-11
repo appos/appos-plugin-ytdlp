@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Queue</title>
+    <link rel="stylesheet" href="../shared/styles.css">
+    <style>
+        .queue { padding: 12px; }
+        .queue-item { padding: 10px; background: var(--bg-secondary); border-radius: var(--radius);
+            margin-bottom: 8px; }
+        .queue-item-title { font-weight: 500; margin-bottom: 4px; }
+        .queue-item-status { font-size: 11px; color: var(--text-secondary); }
+        .progress-bar { height: 4px; background: var(--bg-tertiary); border-radius: 2px;
+            margin-top: 6px; overflow: hidden; }
+        .progress-fill { height: 100%; background: var(--accent); border-radius: 2px;
+            transition: width 0.3s ease; }
+        .progress-text { font-size: 11px; color: var(--text-secondary); margin-top: 4px;
+            display: flex; justify-content: space-between; }
+        .empty { text-align: center; color: var(--text-muted); padding: 40px 20px; }
+        .status-downloading { color: var(--accent); }
+        .status-completed { color: var(--success); }
+        .status-failed { color: var(--error); }
+    </style>
+</head>
+<body>
+    <div class="queue" id="queueContainer">
+        <div class="empty" id="emptyState">
+            No downloads in queue. Paste a URL in the Download tab to get started.
+        </div>
+    </div>
+    <script type="module">
+        import { onMessage } from '../shared/bridge.js';
+        // TODO: Implement queue rendering and progress updates
+        // Listen for state-update and progress-update messages
+        onMessage('state-update', (data) => { /* TODO: Re-render queue */ });
+        onMessage('progress-update', (data) => { /* TODO: Update progress bar */ });
+    </script>
+</body>
+</html>

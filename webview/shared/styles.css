@@ -1,0 +1,35 @@
+/**
+ * Shared styles for yt-dlp webview panels.
+ * Aligns with AppOS design system tokens.
+ * TODO: Import actual design tokens from AppOS when available.
+ */
+
+:root {
+    --bg-primary: #1e1e1e;
+    --bg-secondary: #252526;
+    --bg-tertiary: #2d2d30;
+    --bg-hover: #3e3e42;
+    --text-primary: #cccccc;
+    --text-secondary: #969696;
+    --text-muted: #6e6e6e;
+    --accent: #007aff;
+    --accent-hover: #0062cc;
+    --success: #30d158;
+    --warning: #ff9f0a;
+    --error: #ff453a;
+    --border: #3e3e42;
+    --radius: 6px;
+    --font-sans: -apple-system, BlinkMacSystemFont, 'SF Pro Text', sans-serif;
+    --font-mono: 'SF Mono', Menlo, monospace;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+body {
+    font-family: var(--font-sans);
+    font-size: 13px;
+    color: var(--text-primary);
+    background: var(--bg-primary);
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+}

@@ -1,0 +1,21 @@
+{
+    "compilerOptions": {
+        "target": "ES2020",
+        "module": "ESNext",
+        "moduleResolution": "bundler",
+        "strict": true,
+        "noEmit": true,
+        "esModuleInterop": true,
+        "skipLibCheck": true,
+        "forceConsistentCasingInFileNames": true,
+        "resolveJsonModule": true,
+        "isolatedModules": true,
+        "paths": {
+            "@appos.space/plugin-types": ["./node_modules/@appos.space/plugin-types/dist"],
+            "@appos.space/plugin-utils": ["./node_modules/@appos.space/plugin-utils/dist"],
+            "@appos.space/view-builders": ["./node_modules/@appos.space/view-builders/dist"]
+        }
+    },
+    "include": ["src/**/*.ts"],
+    "exclude": ["node_modules", "dist"]
+}

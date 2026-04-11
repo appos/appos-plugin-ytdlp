@@ -1,0 +1,20 @@
+{
+    "name": "appos-plugin-ytdlp",
+    "version": "1.0.0",
+    "private": true,
+    "description": "yt-dlp Media Downloader — flagship AppOS plugin",
+    "scripts": {
+        "build": "node build.mjs",
+        "watch": "node build.mjs --watch",
+        "typecheck": "tsc --noEmit"
+    },
+    "devDependencies": {
+        "@appos.space/plugin-types": "file:../plugin-sdk/packages/plugin-types",
+        "esbuild": "^0.20.0",
+        "typescript": "^5.4.0"
+    },
+    "dependencies": {
+        "@appos.space/plugin-utils": "file:../plugin-sdk/packages/plugin-utils",
+        "@appos.space/view-builders": "file:../plugin-sdk/packages/view-builders"
+    }
+}

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.DS_Store
+*.js.map
+.env
+/.flow
+.mcp.json
+AGENTS.md
+CLAUDE.md
+ytdlprewriteprompt.md
+/scripts

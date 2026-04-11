@@ -1,0 +1,77 @@
+{
+    "id": "space.appos.ytdlp",
+    "name": "yt-dlp Media Downloader",
+    "version": "1.0.0",
+    "runtime": "javascript",
+    "entrypoint": "dist/main.js",
+    "minHostVersion": "1.5.0",
+    "author": "AppOS",
+    "description": "A polished GUI for yt-dlp — paste a URL, pick a format, download. Streaming progress, playlist support, library browser, and media playback. The flagship AppOS plugin and first Plugin Store title.",
+    "license": "MIT",
+    "homepage": "https://github.com/acebytes/appos-plugin-ytdlp",
+    "categories": ["media", "downloader", "productivity"],
+    "keywords": ["yt-dlp", "youtube", "video", "audio", "download", "media", "cli-wrapper"],
+    "activation": { "events": ["onStartup"] },
+    "permissions": [
+        "ui.sidebar",
+        "ui.contextMenu",
+        "ui.notifications",
+        "ui.shortcuts",
+        "ui.statusBar",
+        "shell.execute",
+        "filesystem.read",
+        "filesystem.write",
+        "clipboard.read",
+        "clipboard.write",
+        "cache",
+        "feedback",
+        "feedback.confirm",
+        "workspaces",
+        "menubar",
+        "smartFolders",
+        "network",
+        "webview"
+    ],
+    "shellCommands": ["yt-dlp", "ffmpeg", "which"],
+    "settings": [
+        {
+            "key": "outputDirectory",
+            "label": "Download Directory",
+            "type": "string",
+            "default": "~/Downloads/yt-dlp/"
+        },
+        {
+            "key": "defaultFormat",
+            "label": "Default Format",
+            "type": "enum",
+            "default": "best",
+            "options": ["best", "bestvideo+bestaudio", "bestaudio", "mp4", "webm", "mp3", "m4a"]
+        },
+        {
+            "key": "defaultQuality",
+            "label": "Default Quality",
+            "type": "enum",
+            "default": "best",
+            "options": ["best", "2160p", "1440p", "1080p", "720p", "480p", "360p", "audio-only"]
+        },
+        {
+            "key": "metadataDepth",
+            "label": "Metadata Display",
+            "type": "enum",
+            "default": "basic",
+            "options": ["basic", "full"]
+        },
+        {
+            "key": "filenameTemplate",
+            "label": "Filename Template",
+            "type": "string",
+            "default": "%(title)s.%(ext)s"
+        },
+        {
+            "key": "showTerminal",
+            "label": "Show Terminal Output Tab",
+            "type": "bool",
+            "default": false
+        }
+    ]
+}
