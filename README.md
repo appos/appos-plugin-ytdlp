@@ -132,7 +132,7 @@ Deploy to AppOS for testing:
 - **ffmpeg subprocess orphans on cancel during merge.** yt-dlp spawns ffmpeg as a child process; the host's `Process.terminate()` only signals the direct child. Orphaned ffmpeg processes clean up on their own but may briefly consume resources.
 - **Playlist cap of 500 entries per probe.** Flat-playlist enumeration must complete within the 120s shell timeout. Larger playlists require pagination (planned for v1.1).
 - **No cookies-from-browser in v1.** The `--cookies-from-browser` flag is on the deny-list. Browser cookie support with explicit UX is planned for v1.1.
-- **No home-directory API.** The SDK does not expose `~` resolution; users must provide an absolute path for `outputDir` in plugin settings.
+- **No home-directory API in practice.** The plugin includes `~` expansion code (probes a future SDK API and `process.env.HOME`), but both are typically unavailable in the plugin sandbox. Users must provide an absolute path for `outputDir` in plugin settings.
 
 ## License
 

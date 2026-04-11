@@ -2,13 +2,13 @@
 
 Assets for the AppOS Plugin Store listing.
 
-## Shipped
+## Current (placeholders for development)
 
-- `icon.png` -- 1024x1024 plugin icon (placeholder; replace with production asset before store submission)
-- `screenshot-download.png` -- Download form with URL probed and format options visible (TODO: capture from running plugin)
-- `screenshot-queue.png` -- Active download queue with streaming progress bars (TODO: capture from running plugin)
-- `screenshot-library.png` -- Library browser with media grid and metadata (TODO: capture from running plugin)
-- `screenshot-degraded.png` -- Degraded-state banner when yt-dlp is missing (TODO: capture from running plugin)
+- `icon.png` -- Placeholder icon (replace with production 1024x1024 asset before store submission)
+- `screenshot-download.png` -- Placeholder for download form screenshot (capture from running plugin before store submission)
+- `screenshot-queue.png` -- Placeholder for queue view screenshot (capture from running plugin before store submission)
+- `screenshot-library.png` -- Placeholder for library browser screenshot (capture from running plugin before store submission)
+- `screenshot-degraded.png` -- Placeholder for degraded-state banner screenshot (capture from running plugin before store submission)
 
 ## Future
 

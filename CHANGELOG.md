@@ -19,7 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Resume-loop pattern (`shell-with-retry`) to survive the 120-second host shell timeout via `--continue` + `--download-archive` with progress-aware retry (up to 20 attempts, 3 stall max)
 - Security module with URL validator (scheme, length, control characters), yt-dlp argument deny-list (blocks `--exec`, `--batch-file`, `--postprocessor-args`, etc.), and filename template sanitizer
 - `extracting` queue entry state for post-download ffmpeg merge/transcode/embed phases
-- Path helpers module (`core/paths.ts`) with home-directory probing, `~` expansion, output directory validation, and `ensureOutputDir`
+- Path helpers module (`core/paths.ts`) with home-directory probing (duck-typed SDK probe + `process.env.HOME` fallback), conditional `~` expansion (only when home dir is resolvable -- typically unavailable in the plugin sandbox, so users must provide absolute paths), output directory validation, and `ensureOutputDir`
 - Playlist service with `--flat-playlist` probing, URL normalization (handles bare extractor IDs), `PlaylistSelection` API, and canonical `groupTag`/`groupLabel` generation
 - Degraded-state banner in both WebView panels (accessible: `role="status"`, `aria-live="polite"`) that auto-hides when all required dependencies are satisfied
 - CLI preview in the download form showing the exact yt-dlp command before enqueue
