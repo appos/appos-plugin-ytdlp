@@ -17,22 +17,41 @@ import { ERROR_PATTERNS } from '../constants';
  * @returns Structured error with human-readable message and recovery hints
  */
 export function parseError(stderr: string): ParsedError {
+    const safeRaw = extractErrorLine(stderr);
+
     for (const pattern of ERROR_PATTERNS) {
         if (pattern.pattern.test(stderr)) {
             return {
                 category: pattern.category,
                 message: pattern.message,
-                raw: stderr,
+                raw: safeRaw,
                 recoverable: pattern.recoverable,
             };
         }
     }
 
-    // Fallback: generic error with the raw stderr
+    // Fallback: generic error with the extracted error line
     return {
         category: 'unknown',
         message: 'Download failed. Check the terminal output for details.',
-        raw: stderr,
+        raw: safeRaw,
         recoverable: true,
     };
+}
+
+/**
+ * Extract the most relevant ERROR: line from yt-dlp output.
+ *
+ * Only returns the matched error line (not the full stderr buffer) to avoid
+ * leaking local paths, proxy URLs, or other sensitive CLI context across
+ * the plugin → webview boundary.
+ */
+function extractErrorLine(stderr: string): string {
+    const lines = stderr.split('\n');
+    const errorLine = lines.find(l => l.includes('ERROR:'));
+    if (errorLine) {
+        return errorLine.trim();
+    }
+    // Truncate if no ERROR: line found — cap at 200 chars for safety
+    return stderr.length > 200 ? stderr.slice(0, 200) + '...' : stderr;
 }

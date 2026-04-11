@@ -31,17 +31,33 @@ export function msg(type, payload = {}) {
  * Does NOT validate individual payload shapes — that is the responsibility
  * of each panel's message handler.
  *
- * @param {unknown} raw - Raw message data (typically `event.data` from the host)
+ * **Host envelope handling**: The AppOS host wraps webview messages in
+ * `{ data, instanceId, windowId, paneId }`. This function accepts either
+ * the raw host envelope (auto-unwraps `.data`) or the inner payload directly,
+ * so callers can safely pass `event.data` without manual unwrapping.
+ *
+ * @param {unknown} raw - Raw message from the host (either the host envelope or the inner payload)
  * @returns {PanelOutboundMessage | null} The validated message, or null if malformed
  */
 export function validateInbound(raw) {
+    // Unwrap host envelope if present: { data, instanceId, windowId, paneId }
+    let payload = raw;
     if (
         typeof raw === 'object' &&
         raw !== null &&
-        raw.v === 1 &&
-        typeof raw.type === 'string'
+        'data' in raw &&
+        'instanceId' in raw
     ) {
-        return /** @type {PanelOutboundMessage} */ (raw);
+        payload = raw.data;
+    }
+
+    if (
+        typeof payload === 'object' &&
+        payload !== null &&
+        payload.v === 1 &&
+        typeof payload.type === 'string'
+    ) {
+        return /** @type {PanelOutboundMessage} */ (payload);
     }
 
     console.warn('[yt-dlp webview] Dropped malformed inbound message:', raw);
