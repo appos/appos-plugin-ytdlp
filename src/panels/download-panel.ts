@@ -1,0 +1,249 @@
+/**
+ * Download WebPanel — plugin-side registration and form-side message handlers.
+ *
+ * Registers the download panel with the host, wires up the message handler
+ * that validates inbound messages via `parseInbound` and routes them to
+ * form-side handlers (probe, enqueue, CLI preview, dependency recheck).
+ * Queue-side handlers are wired by fn-2.11.
+ *
+ * Returns a disposer that tears down every subscription this module creates.
+ *
+ * @module download-panel
+ */
+
+import type { PluginContext } from '@appos.space/plugin-types';
+import type { PanelInboundMessage } from '../types/webview-messages';
+
+import { PANELS } from '../constants';
+import { parseInbound } from '../types/webview-messages';
+import { isValidMediaUrl, sanitizeYtDlpArgs, sanitizeFilenameTemplate } from '../core/security';
+import { validateOutputDir, archivePathFor, tempDirFor } from '../core/paths';
+import * as state from '../core/state';
+import * as metadataService from '../services/metadata-service';
+import * as playlistService from '../services/playlist-service';
+import * as downloader from '../services/downloader';
+
+/**
+ * Register the download panel and wire form-side message handlers.
+ *
+ * @param ctx - The plugin context provided by the host.
+ * @returns A disposer that cleans up every subscription created.
+ */
+export async function registerDownloadPanel(
+    ctx: PluginContext,
+): Promise<() => void> {
+    // Step 1: Register the panel with the host
+    ctx.ui.registerWebPanel(PANELS.DOWNLOAD, {
+        title: 'Downloads',
+        icon: 'arrow.down.circle',
+        htmlPath: 'webview/download/index.html',
+        allowNavigation: false,
+    });
+
+    // Step 2: Register for state broadcasts (Branch A — panel-ID fan-out)
+    state.registerPanelForBroadcast(PANELS.DOWNLOAD);
+
+    // Step 3: Message handler — form-side routing
+    const formHandlers: Record<string, (msg: PanelInboundMessage) => void | Promise<void>> = {
+        'request-state': () => {
+            state.emitStateUpdate();
+        },
+
+        'probe-url': async (msg) => {
+            const m = msg as PanelInboundMessage & { url: string };
+            const result = await metadataService.probeUrl(ctx, m.url);
+
+            if (result.kind === 'video') {
+                ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                    v: 1,
+                    type: 'probe-result',
+                    url: m.url,
+                    metadata: result.metadata,
+                    formats: result.formats,
+                });
+            } else if (result.kind === 'playlist') {
+                // Detected a playlist — also probe for entries
+                const plResult = await playlistService.probePlaylist(ctx, result.playlistUrl);
+                if (plResult.kind === 'ok') {
+                    ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                        v: 1,
+                        type: 'playlist-data',
+                        playlistUrl: result.playlistUrl,
+                        playlistTitle: plResult.result.playlistTitle,
+                        entries: plResult.result.entries,
+                        groupTag: plResult.result.groupTag,
+                        groupLabel: plResult.result.groupLabel,
+                        totalCount: plResult.result.totalCount,
+                    });
+                } else {
+                    ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                        v: 1,
+                        type: 'probe-error',
+                        url: m.url,
+                        error: plResult.error,
+                    });
+                }
+            } else {
+                ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                    v: 1,
+                    type: 'probe-error',
+                    url: m.url,
+                    error: result.error,
+                });
+            }
+        },
+
+        'queue-download': async (msg) => {
+            const m = msg as PanelInboundMessage & {
+                url: string;
+                format: string;
+                quality: string;
+                advancedArgs?: string[];
+                proxyUrl?: string;
+                filenameTemplate?: string;
+            };
+
+            const settings = state.getSettingsSnapshot();
+            const ids = await downloader.enqueueAndProcess(m.url, {
+                format: m.format,
+                quality: m.quality,
+                outputDir: settings.outputDir,
+                filenameTemplate: m.filenameTemplate || settings.filenameTemplate || '%(title)s.%(ext)s',
+                proxyUrl: m.proxyUrl || settings.proxyUrl,
+                advancedArgs: m.advancedArgs,
+            });
+
+            if (ids.length > 0) {
+                state.addToHistory(m.url);
+            }
+        },
+
+        'queue-playlist': async (msg) => {
+            const m = msg as PanelInboundMessage & {
+                playlistUrl: string;
+                selectedEntries: { id: string; url: string; title: string }[];
+                format: string;
+                quality: string;
+                groupTag: string;
+                groupLabel: string;
+            };
+
+            const settings = state.getSettingsSnapshot();
+            const urls = m.selectedEntries.map((e) => e.url);
+            const ids = await downloader.enqueueAndProcess(urls, {
+                format: m.format,
+                quality: m.quality,
+                outputDir: settings.outputDir,
+                filenameTemplate: settings.filenameTemplate || '%(title)s.%(ext)s',
+                proxyUrl: settings.proxyUrl,
+                groupTag: m.groupTag,
+                groupLabel: m.groupLabel,
+            });
+
+            if (ids.length > 0) {
+                state.addToHistory(m.playlistUrl);
+            }
+        },
+
+        'request-cli-preview': async (msg) => {
+            const m = msg as PanelInboundMessage & {
+                url: string;
+                format: string;
+                quality: string;
+                advancedArgs?: string[];
+                proxyUrl?: string;
+                filenameTemplate?: string;
+            };
+
+            // Step 1: URL validation
+            const urlCheck = isValidMediaUrl(m.url);
+            if (!urlCheck.ok) {
+                ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                    v: 1,
+                    type: 'cli-preview',
+                    error: 'Invalid URL',
+                });
+                return;
+            }
+
+            // Step 2: Sanitize advanced args
+            const argsResult = sanitizeYtDlpArgs(m.advancedArgs ?? []);
+            if (!argsResult.ok) {
+                ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                    v: 1,
+                    type: 'cli-preview',
+                    error: `Denied flag(s): ${argsResult.rejected.join(', ')}`,
+                });
+                return;
+            }
+
+            // Step 3: Sanitize filename template
+            const settings = state.getSettingsSnapshot();
+            const template = m.filenameTemplate || settings.filenameTemplate || '%(title)s.%(ext)s';
+            const templateResult = sanitizeFilenameTemplate(template);
+            if (!templateResult.ok) {
+                ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                    v: 1,
+                    type: 'cli-preview',
+                    error: `Invalid filename template: ${templateResult.reason}`,
+                });
+                return;
+            }
+
+            // Step 4: Validate output directory
+            const dirResult = validateOutputDir(settings.outputDir);
+            if (!dirResult.ok) {
+                ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                    v: 1,
+                    type: 'cli-preview',
+                    error: 'Output directory not set \u2014 check plugin settings',
+                });
+                return;
+            }
+
+            // Step 5: Build args using downloader's buildYtdlpArgs
+            const args = downloader.buildYtdlpArgs(
+                { url: m.url, format: m.format, quality: m.quality },
+                {
+                    format: m.format,
+                    quality: m.quality,
+                    outputDir: dirResult.resolved,
+                    filenameTemplate: templateResult.template,
+                    proxyUrl: m.proxyUrl || settings.proxyUrl,
+                    advancedArgs: argsResult.ok ? argsResult.args : [],
+                },
+            );
+
+            ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
+                v: 1,
+                type: 'cli-preview',
+                args,
+            });
+        },
+
+        'recheck-dependencies': () => {
+            ctx.lifecycle.recheckDependencies();
+        },
+    };
+
+    // Wire message handler — onWebPanelMessage returns void (no unsubscribe)
+    ctx.ui.onWebPanelMessage(PANELS.DOWNLOAD, (envelope) => {
+        const parsed = parseInbound(envelope.data);
+        if (!parsed) {
+            console.warn('[yt-dlp] Invalid webview message', envelope.data);
+            return;
+        }
+
+        const handler = formHandlers[parsed.type];
+        if (handler) {
+            void handler(parsed);
+        }
+        // Unhandled types fall through to queue-side handlers (fn-2.11)
+    });
+
+    // Return disposer — state subscriptions are the only cleanup we own
+    return () => {
+        // Panel message handlers are scoped to the panel registration
+        // lifecycle and cleaned up by the host when the panel is unregistered.
+    };
+}

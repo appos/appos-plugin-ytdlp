@@ -1,0 +1,409 @@
+/**
+ * Download form view controller.
+ *
+ * Wires URL input with debounced probe, format/quality selects populated
+ * from manifest presets, playlist manager with selection, collapsible
+ * advanced options, and live CLI preview. Sends `request-state` on
+ * DOM-ready as the canonical initialization contract.
+ *
+ * @module webview/download/form
+ */
+
+import { bridge } from '../shared/bridge.js';
+import { msg, validateInbound } from '../shared/messages.js';
+import { renderDegradedBanner } from '../shared/degraded-banner.js';
+import { debouncedInput, escapeHtml } from '../shared/ui-helpers.js';
+
+// ── DOM references ──────────────────────────────────────────────────
+
+const bannerEl = document.getElementById('degraded-banner');
+const urlInput = /** @type {HTMLInputElement} */ (document.getElementById('url-input'));
+const probeStatus = document.getElementById('probe-status');
+const metadataDisplay = document.getElementById('metadata-display');
+const metadataThumb = document.getElementById('metadata-thumb');
+const metadataTitle = document.getElementById('metadata-title');
+const metadataUploader = document.getElementById('metadata-uploader');
+const metadataDuration = document.getElementById('metadata-duration');
+const formatSelect = /** @type {HTMLSelectElement} */ (document.getElementById('format-select'));
+const qualitySelect = /** @type {HTMLSelectElement} */ (document.getElementById('quality-select'));
+const playlistContainer = document.getElementById('playlist-container');
+const playlistTitleEl = document.getElementById('playlist-title');
+const playlistSelectAll = document.getElementById('playlist-select-all');
+const playlistDeselectAll = document.getElementById('playlist-deselect-all');
+const playlistCount = document.getElementById('playlist-count');
+const playlistEntries = document.getElementById('playlist-entries');
+const proxyInput = /** @type {HTMLInputElement} */ (document.getElementById('proxy-input'));
+const templateInput = /** @type {HTMLInputElement} */ (document.getElementById('template-input'));
+const argsInput = /** @type {HTMLTextAreaElement} */ (document.getElementById('args-input'));
+const cliPreview = document.getElementById('cli-preview');
+const enqueueBtn = document.getElementById('enqueue-btn');
+
+// ── State ───────────────────────────────────────────────────────────
+
+/** @type {{ id: string, url: string, title: string, unresolved?: boolean }[] | null} */
+let currentPlaylistEntries = null;
+
+/** @type {string | null} */
+let currentPlaylistUrl = null;
+
+/** @type {string} */
+let currentGroupTag = '';
+
+/** @type {string} */
+let currentGroupLabel = '';
+
+/** @type {string[]} */
+let ffmpegMissingFormats = [];
+
+// ── Helpers ─────────────────────────────────────────────────────────
+
+/**
+ * Format duration in seconds to a human-readable string.
+ * @param {number | null} seconds
+ * @returns {string}
+ */
+function formatDuration(seconds) {
+    if (seconds == null || seconds <= 0) return '';
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = Math.floor(seconds % 60);
+    if (h > 0) return `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+/**
+ * Parse custom args textarea: one argv element per line.
+ * @returns {string[]}
+ */
+function parseCustomArgs() {
+    return argsInput.value.split('\n').map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * Build and send a CLI preview request (debounced externally).
+ */
+function requestCliPreview() {
+    const url = urlInput.value.trim();
+    if (!url) {
+        cliPreview.textContent = '';
+        return;
+    }
+    bridge.send(msg('request-cli-preview', {
+        url,
+        format: formatSelect.value,
+        quality: qualitySelect.value,
+        advancedArgs: parseCustomArgs(),
+        proxyUrl: proxyInput.value.trim() || undefined,
+        filenameTemplate: templateInput.value.trim() || undefined,
+    }));
+}
+
+/**
+ * Update the selected count display for playlist entries.
+ */
+function updatePlaylistCount() {
+    if (!playlistEntries) return;
+    const checks = playlistEntries.querySelectorAll('input[type="checkbox"]');
+    const checked = playlistEntries.querySelectorAll('input[type="checkbox"]:checked');
+    playlistCount.textContent = `${checked.length} of ${checks.length} selected`;
+}
+
+/**
+ * Update format option disabled states based on ffmpeg availability.
+ * @param {boolean} ffmpegAvailable
+ */
+function updateFfmpegDependentOptions(ffmpegAvailable) {
+    const requiresFfmpeg = ['mp3', 'm4a'];
+    ffmpegMissingFormats = ffmpegAvailable ? [] : requiresFfmpeg;
+
+    for (const option of formatSelect.options) {
+        if (requiresFfmpeg.includes(option.value)) {
+            option.disabled = !ffmpegAvailable;
+            option.title = ffmpegAvailable ? '' : 'Requires ffmpeg (not installed)';
+        }
+    }
+}
+
+// ── Debounced CLI preview ───────────────────────────────────────────
+
+let cliPreviewTimer = 0;
+function debouncedCliPreview() {
+    clearTimeout(cliPreviewTimer);
+    cliPreviewTimer = window.setTimeout(requestCliPreview, 300);
+}
+
+// ── URL probe ───────────────────────────────────────────────────────
+
+const cleanupUrlDebounce = debouncedInput(urlInput, 500, (url) => {
+    if (!url.trim()) {
+        probeStatus.textContent = '';
+        metadataDisplay.hidden = true;
+        playlistContainer.hidden = true;
+        currentPlaylistEntries = null;
+        currentPlaylistUrl = null;
+        return;
+    }
+    probeStatus.textContent = 'Probing\u2026';
+    bridge.send(msg('probe-url', { url: url.trim() }));
+});
+
+// ── Message handlers ────────────────────────────────────────────────
+
+bridge.onMessage((data) => {
+    switch (data.type) {
+        case 'state-update':
+            handleStateUpdate(data);
+            break;
+        case 'probe-result':
+            handleProbeResult(data);
+            break;
+        case 'probe-error':
+            handleProbeError(data);
+            break;
+        case 'playlist-data':
+            handlePlaylistData(data);
+            break;
+        case 'cli-preview':
+            handleCliPreview(data);
+            break;
+        case 'dependency-banner':
+        case 'dependency-status':
+            handleDependencyUpdate(data);
+            break;
+        case 'settings-update':
+            handleSettingsUpdate(data);
+            break;
+    }
+});
+
+/**
+ * @param {object} data
+ */
+function handleStateUpdate(data) {
+    const settings = data.settings;
+    if (settings) {
+        if (settings.defaultFormat && !formatSelect.value) {
+            formatSelect.value = settings.defaultFormat;
+        }
+        if (settings.defaultQuality && !qualitySelect.value) {
+            qualitySelect.value = settings.defaultQuality;
+        }
+        if (settings.filenameTemplate && !templateInput.value) {
+            templateInput.value = settings.filenameTemplate;
+        }
+        if (settings.proxyUrl && !proxyInput.value) {
+            proxyInput.value = settings.proxyUrl;
+        }
+    }
+
+    if (data.dependencyStatuses) {
+        renderDegradedBanner(bannerEl, data.dependencyStatuses, {
+            onRecheck: () => bridge.send(msg('recheck-dependencies')),
+        });
+        const ffmpegOk = data.dependencyStatuses.some(
+            (s) => s.name === 'ffmpeg' && s.satisfied,
+        );
+        updateFfmpegDependentOptions(ffmpegOk);
+    }
+}
+
+/**
+ * @param {object} data
+ */
+function handleProbeResult(data) {
+    probeStatus.textContent = '';
+    playlistContainer.hidden = true;
+    currentPlaylistEntries = null;
+    currentPlaylistUrl = null;
+
+    const meta = data.metadata;
+    if (!meta) return;
+
+    metadataDisplay.hidden = false;
+
+    metadataTitle.textContent = meta.title || '';
+    metadataUploader.textContent = meta.uploader || '';
+    metadataDuration.textContent = formatDuration(meta.duration);
+
+    // Thumbnail — use safe DOM methods
+    while (metadataThumb.firstChild) metadataThumb.firstChild.remove();
+    if (meta.thumbnail) {
+        const img = document.createElement('img');
+        img.src = meta.thumbnail;
+        img.alt = meta.title || 'Thumbnail';
+        img.className = 'yt-metadata__img';
+        metadataThumb.appendChild(img);
+    }
+}
+
+/**
+ * @param {object} data
+ */
+function handleProbeError(data) {
+    probeStatus.textContent = data.error?.message || 'Probe failed';
+    probeStatus.className = 'yt-probe-status yt-probe-status--error';
+    metadataDisplay.hidden = true;
+    playlistContainer.hidden = true;
+    currentPlaylistEntries = null;
+    currentPlaylistUrl = null;
+}
+
+/**
+ * @param {object} data
+ */
+function handlePlaylistData(data) {
+    probeStatus.textContent = '';
+    metadataDisplay.hidden = true;
+
+    currentPlaylistUrl = data.playlistUrl;
+    currentPlaylistEntries = data.entries || [];
+    currentGroupTag = data.groupTag || '';
+    currentGroupLabel = data.groupLabel || '';
+
+    playlistTitleEl.textContent = data.playlistTitle || 'Playlist';
+    playlistContainer.hidden = false;
+
+    // Clear and rebuild entries
+    while (playlistEntries.firstChild) playlistEntries.firstChild.remove();
+
+    currentPlaylistEntries.forEach((entry, idx) => {
+        const row = document.createElement('label');
+        row.className = 'yt-playlist__entry';
+        row.setAttribute('role', 'listitem');
+
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.checked = true;
+        cb.dataset.index = String(idx);
+        cb.addEventListener('change', updatePlaylistCount);
+
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'yt-playlist__entry-title';
+        titleSpan.textContent = entry.title || entry.url;
+
+        row.appendChild(cb);
+        row.appendChild(titleSpan);
+
+        if (entry.unresolved) {
+            const warn = document.createElement('span');
+            warn.className = 'yt-playlist__unresolved';
+            warn.textContent = '(unresolved URL)';
+            warn.title = 'This entry\'s URL could not be fully resolved and may fail to download';
+            row.appendChild(warn);
+        }
+
+        playlistEntries.appendChild(row);
+    });
+
+    updatePlaylistCount();
+    enqueueBtn.textContent = 'Download Playlist';
+}
+
+/**
+ * @param {object} data
+ */
+function handleCliPreview(data) {
+    if (data.error) {
+        cliPreview.textContent = `Error: ${data.error}`;
+        cliPreview.className = 'yt-cli-preview yt-cli-preview--error';
+    } else if (data.args) {
+        cliPreview.textContent = 'yt-dlp ' + data.args.join(' ');
+        cliPreview.className = 'yt-cli-preview';
+    }
+}
+
+/**
+ * @param {object} data
+ */
+function handleDependencyUpdate(data) {
+    const statuses = data.statuses;
+    if (statuses) {
+        renderDegradedBanner(bannerEl, statuses, {
+            onRecheck: () => bridge.send(msg('recheck-dependencies')),
+        });
+        const ffmpegOk = statuses.some((s) => s.name === 'ffmpeg' && s.satisfied);
+        updateFfmpegDependentOptions(ffmpegOk);
+    }
+}
+
+/**
+ * @param {object} data
+ */
+function handleSettingsUpdate(data) {
+    const settings = data.settings;
+    if (settings) {
+        if (settings.filenameTemplate) {
+            templateInput.placeholder = settings.filenameTemplate;
+        }
+        if (settings.proxyUrl) {
+            proxyInput.placeholder = settings.proxyUrl;
+        }
+    }
+}
+
+// ── Event wiring ────────────────────────────────────────────────────
+
+// Playlist select/deselect all
+playlistSelectAll.addEventListener('click', () => {
+    playlistEntries.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        /** @type {HTMLInputElement} */ (cb).checked = true;
+    });
+    updatePlaylistCount();
+});
+
+playlistDeselectAll.addEventListener('click', () => {
+    playlistEntries.querySelectorAll('input[type="checkbox"]').forEach((cb) => {
+        /** @type {HTMLInputElement} */ (cb).checked = false;
+    });
+    updatePlaylistCount();
+});
+
+// CLI preview on form changes
+formatSelect.addEventListener('change', debouncedCliPreview);
+qualitySelect.addEventListener('change', debouncedCliPreview);
+proxyInput.addEventListener('input', debouncedCliPreview);
+templateInput.addEventListener('input', debouncedCliPreview);
+argsInput.addEventListener('input', debouncedCliPreview);
+
+// Enqueue button
+enqueueBtn.addEventListener('click', () => {
+    const url = urlInput.value.trim();
+    if (!url) return;
+
+    if (currentPlaylistEntries && currentPlaylistEntries.length > 0) {
+        // Gather selected entries
+        const checks = playlistEntries.querySelectorAll('input[type="checkbox"]');
+        const selected = [];
+        checks.forEach((cb, idx) => {
+            if (/** @type {HTMLInputElement} */ (cb).checked && currentPlaylistEntries[idx]) {
+                const entry = currentPlaylistEntries[idx];
+                selected.push({ id: entry.id, url: entry.url, title: entry.title });
+            }
+        });
+
+        if (selected.length === 0) return;
+
+        bridge.send(msg('queue-playlist', {
+            playlistUrl: currentPlaylistUrl,
+            selectedEntries: selected,
+            format: formatSelect.value,
+            quality: qualitySelect.value,
+            groupTag: currentGroupTag,
+            groupLabel: currentGroupLabel,
+        }));
+    } else {
+        bridge.send(msg('queue-download', {
+            url,
+            format: formatSelect.value,
+            quality: qualitySelect.value,
+            advancedArgs: parseCustomArgs(),
+            proxyUrl: proxyInput.value.trim() || undefined,
+            filenameTemplate: templateInput.value.trim() || undefined,
+        }));
+    }
+});
+
+// ── Initialization ──────────────────────────────────────────────────
+
+// Canonical initialization: request state on DOM-ready
+bridge.send(msg('request-state'));
