@@ -470,11 +470,21 @@ let isSubmitting = false;
 /** @type {string} */
 let activeRequestId = '';
 
-/** Simple monotonic request ID generator (unique per panel instance). */
-let requestSeq = 0;
+/**
+ * Generate a globally unique request ID across all panel instances.
+ * Uses crypto.randomUUID() (available in WebKit) for collision resistance.
+ * @returns {string}
+ */
 function nextRequestId() {
-    return 'req-' + (++requestSeq) + '-' + Date.now();
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+    }
+    // Fallback: instance ID + sequence + timestamp + random suffix
+    const ctx = bridge.getContext();
+    const prefix = ctx ? ctx.instanceId : '';
+    return prefix + '-' + (++requestSeq) + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
 }
+let requestSeq = 0;
 
 enqueueBtn.addEventListener('click', () => {
     const url = urlInput.value.trim();
