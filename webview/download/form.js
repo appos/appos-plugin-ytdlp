@@ -55,6 +55,13 @@ let currentGroupLabel = '';
 /** @type {string[]} */
 let ffmpegMissingFormats = [];
 
+/** Whether the user has manually changed the format/quality selects. */
+let userChangedFormat = false;
+let userChangedQuality = false;
+
+/** Monotonic probe request counter — ignore stale responses. */
+let probeRequestId = 0;
+
 // ── Helpers ─────────────────────────────────────────────────────────
 
 /**
@@ -137,13 +144,17 @@ function debouncedCliPreview() {
 const cleanupUrlDebounce = debouncedInput(urlInput, 500, (url) => {
     if (!url.trim()) {
         probeStatus.textContent = '';
+        probeStatus.className = 'yt-probe-status';
         metadataDisplay.hidden = true;
         playlistContainer.hidden = true;
         currentPlaylistEntries = null;
         currentPlaylistUrl = null;
+        enqueueBtn.textContent = 'Download';
         return;
     }
+    probeRequestId++;
     probeStatus.textContent = 'Probing\u2026';
+    probeStatus.className = 'yt-probe-status';
     bridge.send(msg('probe-url', { url: url.trim() }));
 });
 
@@ -182,10 +193,10 @@ bridge.onMessage((data) => {
 function handleStateUpdate(data) {
     const settings = data.settings;
     if (settings) {
-        if (settings.defaultFormat && !formatSelect.value) {
+        if (settings.defaultFormat && !userChangedFormat) {
             formatSelect.value = settings.defaultFormat;
         }
-        if (settings.defaultQuality && !qualitySelect.value) {
+        if (settings.defaultQuality && !userChangedQuality) {
             qualitySelect.value = settings.defaultQuality;
         }
         if (settings.filenameTemplate && !templateInput.value) {
@@ -211,10 +222,15 @@ function handleStateUpdate(data) {
  * @param {object} data
  */
 function handleProbeResult(data) {
+    // Ignore stale response if URL has changed since probe was sent
+    if (data.url && data.url !== urlInput.value.trim()) return;
+
     probeStatus.textContent = '';
+    probeStatus.className = 'yt-probe-status';
     playlistContainer.hidden = true;
     currentPlaylistEntries = null;
     currentPlaylistUrl = null;
+    enqueueBtn.textContent = 'Download';
 
     const meta = data.metadata;
     if (!meta) return;
@@ -240,19 +256,27 @@ function handleProbeResult(data) {
  * @param {object} data
  */
 function handleProbeError(data) {
+    // Ignore stale response if URL has changed since probe was sent
+    if (data.url && data.url !== urlInput.value.trim()) return;
+
     probeStatus.textContent = data.error?.message || 'Probe failed';
     probeStatus.className = 'yt-probe-status yt-probe-status--error';
     metadataDisplay.hidden = true;
     playlistContainer.hidden = true;
     currentPlaylistEntries = null;
     currentPlaylistUrl = null;
+    enqueueBtn.textContent = 'Download';
 }
 
 /**
  * @param {object} data
  */
 function handlePlaylistData(data) {
+    // Ignore stale response if URL has changed since probe was sent
+    if (data.playlistUrl && data.playlistUrl !== urlInput.value.trim()) return;
+
     probeStatus.textContent = '';
+    probeStatus.className = 'yt-probe-status';
     metadataDisplay.hidden = true;
 
     currentPlaylistUrl = data.playlistUrl;
@@ -358,7 +382,12 @@ playlistDeselectAll.addEventListener('click', () => {
     updatePlaylistCount();
 });
 
-// CLI preview on form changes
+// Track user changes to format/quality so settings don't overwrite
+formatSelect.addEventListener('change', () => { userChangedFormat = true; });
+qualitySelect.addEventListener('change', () => { userChangedQuality = true; });
+
+// CLI preview on form changes (including URL)
+urlInput.addEventListener('input', debouncedCliPreview);
 formatSelect.addEventListener('change', debouncedCliPreview);
 qualitySelect.addEventListener('change', debouncedCliPreview);
 proxyInput.addEventListener('input', debouncedCliPreview);
@@ -390,6 +419,9 @@ enqueueBtn.addEventListener('click', () => {
             quality: qualitySelect.value,
             groupTag: currentGroupTag,
             groupLabel: currentGroupLabel,
+            advancedArgs: parseCustomArgs(),
+            proxyUrl: proxyInput.value.trim() || undefined,
+            filenameTemplate: templateInput.value.trim() || undefined,
         }));
     } else {
         bridge.send(msg('queue-download', {

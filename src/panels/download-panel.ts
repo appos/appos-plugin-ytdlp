@@ -126,6 +126,9 @@ export async function registerDownloadPanel(
                 quality: string;
                 groupTag: string;
                 groupLabel: string;
+                advancedArgs?: string[];
+                proxyUrl?: string;
+                filenameTemplate?: string;
             };
 
             const settings = state.getSettingsSnapshot();
@@ -134,8 +137,9 @@ export async function registerDownloadPanel(
                 format: m.format,
                 quality: m.quality,
                 outputDir: settings.outputDir,
-                filenameTemplate: settings.filenameTemplate || '%(title)s.%(ext)s',
-                proxyUrl: settings.proxyUrl,
+                filenameTemplate: m.filenameTemplate || settings.filenameTemplate || '%(title)s.%(ext)s',
+                proxyUrl: m.proxyUrl || settings.proxyUrl,
+                advancedArgs: m.advancedArgs,
                 groupTag: m.groupTag,
                 groupLabel: m.groupLabel,
             });
@@ -236,7 +240,9 @@ export async function registerDownloadPanel(
 
         const handler = formHandlers[parsed.type];
         if (handler) {
-            void handler(parsed);
+            Promise.resolve(handler(parsed)).catch((err) => {
+                console.error(`[yt-dlp] Handler "${parsed.type}" threw:`, err);
+            });
         }
         // Unhandled types fall through to queue-side handlers (fn-2.11)
     });
