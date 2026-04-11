@@ -68,7 +68,7 @@ export async function registerDownloadPanel(
                     ctx.ui.postToWebPanel(PANELS.DOWNLOAD, {
                         v: 1,
                         type: 'playlist-data',
-                        playlistUrl: result.playlistUrl,
+                        playlistUrl: m.url,
                         playlistTitle: plResult.result.playlistTitle,
                         entries: plResult.result.entries,
                         groupTag: plResult.result.groupTag,

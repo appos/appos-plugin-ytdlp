@@ -59,8 +59,23 @@ let ffmpegMissingFormats = [];
 let userChangedFormat = false;
 let userChangedQuality = false;
 
-/** Monotonic probe request counter — ignore stale responses. */
-let probeRequestId = 0;
+/** Formats that require ffmpeg for transcoding. */
+const FFMPEG_REQUIRED_FORMATS = ['mp3', 'm4a'];
+
+// ── Probe state management ──────────────────────────────────────────
+
+/**
+ * Clear all probe-derived UI state. Called immediately on URL input
+ * to prevent stale metadata/playlist from being actionable while
+ * the debounced probe is in flight.
+ */
+function clearProbeState() {
+    metadataDisplay.hidden = true;
+    playlistContainer.hidden = true;
+    currentPlaylistEntries = null;
+    currentPlaylistUrl = null;
+    enqueueBtn.textContent = 'Download';
+}
 
 // ── Helpers ─────────────────────────────────────────────────────────
 
@@ -84,6 +99,18 @@ function formatDuration(seconds) {
  */
 function parseCustomArgs() {
     return argsInput.value.split('\n').map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * POSIX-quote a single shell argument for display.
+ * Wraps in single-quotes if it contains shell-significant characters.
+ * @param {string} arg
+ * @returns {string}
+ */
+function posixQuote(arg) {
+    if (!arg) return "''";
+    if (/^[a-zA-Z0-9_./:@%+=,-]+$/.test(arg)) return arg;
+    return "'" + arg.replace(/'/g, "'\\''") + "'";
 }
 
 /**
@@ -120,14 +147,19 @@ function updatePlaylistCount() {
  * @param {boolean} ffmpegAvailable
  */
 function updateFfmpegDependentOptions(ffmpegAvailable) {
-    const requiresFfmpeg = ['mp3', 'm4a'];
-    ffmpegMissingFormats = ffmpegAvailable ? [] : requiresFfmpeg;
+    ffmpegMissingFormats = ffmpegAvailable ? [] : FFMPEG_REQUIRED_FORMATS;
 
     for (const option of formatSelect.options) {
-        if (requiresFfmpeg.includes(option.value)) {
+        if (FFMPEG_REQUIRED_FORMATS.includes(option.value)) {
             option.disabled = !ffmpegAvailable;
             option.title = ffmpegAvailable ? '' : 'Requires ffmpeg (not installed)';
         }
+    }
+
+    // If current selection requires ffmpeg and it's unavailable, force fallback
+    if (!ffmpegAvailable && FFMPEG_REQUIRED_FORMATS.includes(formatSelect.value)) {
+        formatSelect.value = 'best';
+        debouncedCliPreview();
     }
 }
 
@@ -141,18 +173,16 @@ function debouncedCliPreview() {
 
 // ── URL probe ───────────────────────────────────────────────────────
 
+// Clear probe-derived state immediately on every keystroke so stale
+// metadata/playlist is not actionable during the debounce window.
+urlInput.addEventListener('input', () => {
+    clearProbeState();
+    probeStatus.textContent = '';
+    probeStatus.className = 'yt-probe-status';
+});
+
 const cleanupUrlDebounce = debouncedInput(urlInput, 500, (url) => {
-    if (!url.trim()) {
-        probeStatus.textContent = '';
-        probeStatus.className = 'yt-probe-status';
-        metadataDisplay.hidden = true;
-        playlistContainer.hidden = true;
-        currentPlaylistEntries = null;
-        currentPlaylistUrl = null;
-        enqueueBtn.textContent = 'Download';
-        return;
-    }
-    probeRequestId++;
+    if (!url.trim()) return;
     probeStatus.textContent = 'Probing\u2026';
     probeStatus.className = 'yt-probe-status';
     bridge.send(msg('probe-url', { url: url.trim() }));
@@ -227,10 +257,7 @@ function handleProbeResult(data) {
 
     probeStatus.textContent = '';
     probeStatus.className = 'yt-probe-status';
-    playlistContainer.hidden = true;
-    currentPlaylistEntries = null;
-    currentPlaylistUrl = null;
-    enqueueBtn.textContent = 'Download';
+    clearProbeState();
 
     const meta = data.metadata;
     if (!meta) return;
@@ -261,11 +288,7 @@ function handleProbeError(data) {
 
     probeStatus.textContent = data.error?.message || 'Probe failed';
     probeStatus.className = 'yt-probe-status yt-probe-status--error';
-    metadataDisplay.hidden = true;
-    playlistContainer.hidden = true;
-    currentPlaylistEntries = null;
-    currentPlaylistUrl = null;
-    enqueueBtn.textContent = 'Download';
+    clearProbeState();
 }
 
 /**
@@ -331,7 +354,7 @@ function handleCliPreview(data) {
         cliPreview.textContent = `Error: ${data.error}`;
         cliPreview.className = 'yt-cli-preview yt-cli-preview--error';
     } else if (data.args) {
-        cliPreview.textContent = 'yt-dlp ' + data.args.join(' ');
+        cliPreview.textContent = 'yt-dlp ' + data.args.map(posixQuote).join(' ');
         cliPreview.className = 'yt-cli-preview';
     }
 }
