@@ -64,6 +64,27 @@ let favsOnly = false;
 /** Pending delete-from-disk item ID */
 let pendingDeleteId = null;
 
+/**
+ * Fingerprint of the last rendered library snapshot.
+ * Used to skip redundant re-renders when library-update broadcasts
+ * carry unchanged data (e.g. queue-only state mutations).
+ */
+let lastLibraryFingerprint = '';
+
+/**
+ * Compute a lightweight fingerprint of library items.
+ * Captures the fields that affect rendering: id order and favorite state.
+ * @param {Array<object>} arr
+ * @returns {string}
+ */
+function libraryFingerprint(arr) {
+    let fp = '' + arr.length + ':';
+    for (const item of arr) {
+        fp += item.id + (item.favorite ? 'F' : '_') + ',';
+    }
+    return fp;
+}
+
 // ── Helpers ───────────────────────────────────────────────────────
 
 /**
@@ -771,21 +792,34 @@ bridge.onMessage((raw) => {
     if (!validated) return;
 
     switch (validated.type) {
-        case 'state-update':
-            items = validated.library || [];
-            render();
-            // Render degraded banner from dependency statuses
+        case 'state-update': {
+            const newItems = validated.library || [];
+            const fp = libraryFingerprint(newItems);
+            if (fp !== lastLibraryFingerprint) {
+                items = newItems;
+                lastLibraryFingerprint = fp;
+                render();
+            }
+            // Always render degraded banner (dependency data may change
+            // even when library is unchanged)
             if (validated.dependencyStatuses) {
                 renderDegradedBanner(bannerSlot, validated.dependencyStatuses, {
                     onRecheck: () => bridge.send(msg('recheck-dependencies')),
                 });
             }
             break;
+        }
 
-        case 'library-update':
-            items = validated.entries || [];
-            render();
+        case 'library-update': {
+            const newItems = validated.entries || [];
+            const fp = libraryFingerprint(newItems);
+            if (fp !== lastLibraryFingerprint) {
+                items = newItems;
+                lastLibraryFingerprint = fp;
+                render();
+            }
             break;
+        }
 
         case 'dependency-status':
         case 'dependency-banner':

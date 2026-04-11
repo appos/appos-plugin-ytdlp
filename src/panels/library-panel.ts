@@ -178,8 +178,11 @@ export async function registerLibraryPanel(
                     advancedArgs: entry.request.advancedArgs,
                 });
             } catch (err) {
-                const errMsg = err instanceof Error ? err.message : 'Unknown error';
-                ctx.feedback.toast(`Re-download failed: ${errMsg}`, { kind: 'error' });
+                // Log redacted error class only -- err.message may contain
+                // source URLs, proxy credentials, or custom args.
+                const errName = err instanceof Error ? err.constructor.name : 'unknown';
+                console.error(`[yt-dlp] Redownload failed (${errName})`);
+                ctx.feedback.toast('Re-download failed \u2014 please try again', { kind: 'error' });
                 return;
             }
 
