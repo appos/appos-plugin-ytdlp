@@ -36,6 +36,10 @@ async function testAsync(name: string, fn: () => Promise<void>): Promise<void> {
     }
 }
 
+// In the test environment process.env.HOME is available, so initPaths
+// will resolve homeDir from it. This matches the runtime probe behavior.
+const expectedHome = process.env.HOME ?? null;
+
 (async () => {
 
     // ── initPaths ──────────────────────────────────────────────────
@@ -62,21 +66,48 @@ async function testAsync(name: string, fn: () => Promise<void>): Promise<void> {
         assert.equal(result, '/Users/me/My Downloads');
     });
 
-    // ── expandPath: tilde throws (no home-dir API) ────────────────
+    // ── expandPath: tilde expansion ───────────────────────────────
+    // In test env, process.env.HOME is available so ~ resolves.
 
-    test('expandPath with ~ prefix throws home directory not available', () => {
-        assert.throws(
-            () => expandPath('~/Downloads'),
-            { message: /home directory not available/ },
-        );
-    });
+    if (expectedHome) {
+        test('expandPath with ~/Downloads resolves to home + /Downloads', () => {
+            const result = expandPath('~/Downloads');
+            assert.equal(result, `${expectedHome}/Downloads`);
+        });
 
-    test('expandPath with bare ~ throws', () => {
-        assert.throws(
-            () => expandPath('~'),
-            { message: /home directory not available/ },
-        );
-    });
+        test('expandPath with bare ~ resolves to home directory', () => {
+            const result = expandPath('~');
+            assert.equal(result, expectedHome);
+        });
+
+        test('validateOutputDir with ~/Downloads returns ok:true', () => {
+            const result = validateOutputDir('~/Downloads');
+            assert.equal(result.ok, true);
+            if (result.ok) {
+                assert.equal(result.resolved, `${expectedHome}/Downloads`);
+            }
+        });
+    } else {
+        // Fallback: no HOME available (sandbox), tilde throws
+        test('expandPath with ~ prefix throws home directory not available', () => {
+            assert.throws(
+                () => expandPath('~/Downloads'),
+                { message: /home directory not available/ },
+            );
+        });
+
+        test('expandPath with bare ~ throws', () => {
+            assert.throws(
+                () => expandPath('~'),
+                { message: /home directory not available/ },
+            );
+        });
+
+        test('validateOutputDir with ~ returns ok:false (no home dir)', () => {
+            const result = validateOutputDir('~/Downloads');
+            assert.equal(result.ok, false);
+        });
+    }
 
     // ── validateOutputDir ──────────────────────────────────────────
 
@@ -96,11 +127,6 @@ async function testAsync(name: string, fn: () => Promise<void>): Promise<void> {
         if (result.ok) {
             assert.equal(result.resolved, '/absolute/path');
         }
-    });
-
-    test('validateOutputDir with ~ returns ok:false (no home dir)', () => {
-        const result = validateOutputDir('~/Downloads');
-        assert.equal(result.ok, false);
     });
 
     test('validateOutputDir with relative path returns ok:false', () => {
@@ -129,6 +155,39 @@ async function testAsync(name: string, fn: () => Promise<void>): Promise<void> {
             calls[0].parentUrl.startsWith('file:///'),
             `Expected file URL, got: ${calls[0].parentUrl}`,
         );
+    });
+
+    await testAsync('ensureOutputDir strips trailing slashes', async () => {
+        const calls: Array<{ parentUrl: string; name: string }> = [];
+        const spyCtx: any = {
+            fileOps: {
+                createDirectory: async (parentUrl: string, name: string) => {
+                    calls.push({ parentUrl, name });
+                    return `${parentUrl}/${name}`;
+                },
+            },
+        };
+
+        const result = await ensureOutputDir(spyCtx, '/Users/test/Downloads/');
+        assert.equal(result, '/Users/test/Downloads');
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].name, 'Downloads');
+    });
+
+    await testAsync('ensureOutputDir handles root path as no-op', async () => {
+        let called = false;
+        const spyCtx: any = {
+            fileOps: {
+                createDirectory: async () => {
+                    called = true;
+                    return 'file:///';
+                },
+            },
+        };
+
+        const result = await ensureOutputDir(spyCtx, '/');
+        assert.equal(result, '/');
+        assert.equal(called, false, 'createDirectory should not be called for root');
     });
 
     // ── archivePathFor ─────────────────────────────────────────────

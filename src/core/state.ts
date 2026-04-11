@@ -348,7 +348,9 @@ export async function markFirstRunComplete(): Promise<void> {
 }
 
 /**
- * Store the latest dependency statuses (in-memory only).
+ * Store the latest dependency statuses (in-memory only) and broadcast
+ * a fresh `state-update` so panels receive the updated dependency
+ * snapshot immediately.
  *
  * Called by main.ts whenever `onDependencyStatusChanged` fires.
  *
@@ -356,6 +358,7 @@ export async function markFirstRunComplete(): Promise<void> {
  */
 export function setDependencyStatuses(statuses: DependencyStatus[]): void {
     dependencyStatuses = statuses;
+    emitStateUpdate();
 }
 
 /**

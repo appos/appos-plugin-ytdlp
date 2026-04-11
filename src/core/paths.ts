@@ -13,6 +13,10 @@
 import type { PluginContext } from '@appos.space/plugin-types';
 import { pathToUrl } from '@appos.space/plugin-utils';
 
+// Node's `process` may or may not exist in the plugin sandbox.
+// Declare it loosely to avoid requiring @types/node.
+declare const process: { env?: Record<string, string | undefined> } | undefined;
+
 // ── Module state ───────────────────────────────────────────────────
 
 /** Whether `initPaths` has been called. */
@@ -29,31 +33,57 @@ let homeDir: string | null = null;
 /**
  * One-time initialiser. Must be called during plugin activation.
  *
- * Probes the plugin context for a home-directory API. The SDK
- * (`@appos.space/plugin-types` namespaces.d.ts) does NOT expose any
- * home-directory resolution method on PluginContext — confirmed by
- * fn-2.1 investigation and verified against the type definitions.
- * `process.env.HOME` is also unavailable in the plugin sandbox.
+ * Probes three sources for the user's home directory:
+ *   1. `ctx.fileOps.home?.()` — future SDK API (duck-typed probe)
+ *   2. `process.env.HOME` — available in some runtimes
+ *   3. Falls back to `null` when both are unavailable
  *
- * Therefore `homeDir` is always `null`, and `expandPath` throws a
+ * As of SDK v2.4 / plugin-types, PluginContext does NOT expose a
+ * home-directory method. `process.env.HOME` is also typically
+ * sandboxed away. When `homeDir` is `null`, `expandPath` throws a
  * clear error for `~`-prefixed paths, forcing the user to provide
  * an absolute `outputDir` in settings.
  *
- * If a future SDK version adds a home-directory API, this function
- * is the single place to wire it in.
- *
- * @param _ctx - Plugin context (probed for home-dir API; currently unused).
+ * @param ctx - Plugin context (probed for home-dir API).
  */
-export async function initPaths(_ctx: PluginContext): Promise<void> {
-    // Probe: the SDK exposes no home-directory API on PluginContext.
-    // Neither fileOps, storage, nor any other namespace provides one.
-    // process.env.HOME is sandboxed away. Fall back to null.
+export async function initPaths(ctx: PluginContext): Promise<void> {
     homeDir = null;
+
+    // Probe 1: duck-type check for a future SDK home-directory API
+    try {
+        const fileOps = ctx.fileOps as unknown as Record<string, unknown>;
+        if (typeof fileOps.home === 'function') {
+            const result = await (fileOps.home as () => Promise<string>)();
+            if (typeof result === 'string' && result.startsWith('/')) {
+                homeDir = result;
+            }
+        }
+    } catch {
+        // API not available or threw — fall through
+    }
+
+    // Probe 2: process.env.HOME (may be sandboxed)
+    if (homeDir === null) {
+        try {
+            const envHome = (typeof process !== 'undefined' && process.env?.HOME) || null;
+            if (typeof envHome === 'string' && envHome.startsWith('/')) {
+                homeDir = envHome;
+            }
+        } catch {
+            // Sandboxed — fall through
+        }
+    }
+
     initialised = true;
-    console.warn(
-        '[yt-dlp] No home-directory API in SDK — ' +
-        '~ expansion unavailable. Users must provide absolute outputDir.',
-    );
+
+    if (homeDir !== null) {
+        console.info(`[yt-dlp] Home directory resolved: ${homeDir}`);
+    } else {
+        console.warn(
+            '[yt-dlp] No home-directory API in SDK — ' +
+            '~ expansion unavailable. Users must provide absolute outputDir.',
+        );
+    }
 }
 
 /**
@@ -129,7 +159,15 @@ export async function ensureOutputDir(
     ctx: PluginContext,
     dir: string,
 ): Promise<string> {
-    const resolved = expandPath(dir);
+    const raw = expandPath(dir);
+
+    // Normalize: strip trailing slashes (except bare root "/")
+    const resolved = raw === '/' ? '/' : raw.replace(/\/+$/, '');
+
+    // Root directory always exists — nothing to create
+    if (resolved === '/') {
+        return resolved;
+    }
 
     // Split into parent and leaf for the createDirectory(parentUrl, name) API
     const lastSlash = resolved.lastIndexOf('/');

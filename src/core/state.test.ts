@@ -335,7 +335,17 @@ function makeQueueFields(url: string): any {
 
     // ── Test: dependency statuses ──────────────────────────────────
 
-    test('setDependencyStatuses and getDependencyStatuses work', () => {
+    await testAsync('setDependencyStatuses stores and broadcasts to panels', async () => {
+        const ctx = createMockCtx();
+        await initState(ctx);
+
+        const broadcasts: Array<{ panelId: string; message: any }> = [];
+        ctx.ui.postToWebPanel = (panelId: string, message: unknown) => {
+            broadcasts.push({ panelId, message: message as any });
+        };
+
+        registerPanelForBroadcast('dep-panel');
+
         setDependencyStatuses([
             { name: 'yt-dlp', satisfied: true } as any,
             { name: 'ffmpeg', satisfied: false } as any,
@@ -345,6 +355,13 @@ function makeQueueFields(url: string): any {
         assert.equal(statuses.length, 2);
         assert.equal(isYtDlpAvailable(), true);
         assert.equal(isFfmpegAvailable(), false);
+
+        // Should have broadcast a state-update with the new statuses
+        const stateUpdates = broadcasts.filter((b) => b.message?.type === 'state-update');
+        assert.ok(stateUpdates.length >= 1, 'state-update was broadcast on dependency change');
+        const msg = stateUpdates[0].message;
+        assert.equal(msg.dependencyStatuses.length, 2);
+        assert.equal(msg.dependencyStatuses[0].name, 'yt-dlp');
     });
 
     // ── Test: addToHistory deduplicates and caps ───────────────────
