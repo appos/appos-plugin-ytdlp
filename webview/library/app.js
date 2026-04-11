@@ -30,7 +30,8 @@ import { debouncedInput, escapeHtml } from '../shared/ui-helpers.js';
 
 // ── Constants ─────────────────────────────────────────────────────
 
-const LIST_ROW_HEIGHT = 48;
+/** Must match .yt-lib-row { block-size } in styles.css (49px). */
+const LIST_ROW_HEIGHT = 49;
 const VIRTUAL_THRESHOLD = 200;
 const VIRTUAL_BUFFER = 10;
 const SEARCH_DEBOUNCE_MS = 250;
@@ -551,8 +552,6 @@ function renderListView(filtered) {
  * @param {Array<object>} filtered
  */
 function renderVirtualList(filtered) {
-    const totalHeight = filtered.length * LIST_ROW_HEIGHT;
-
     /**
      * Render the visible window based on current scroll position.
      */
@@ -569,11 +568,12 @@ function renderVirtualList(filtered) {
         // Clear and rebuild
         while (container.firstChild) container.firstChild.remove();
 
-        // Top spacer
+        // Top spacer -- uses CSS custom property (--spacer-h) instead
+        // of element.style.height to stay CSP-safe.
         if (startIdx > 0) {
             const topSpacer = document.createElement('div');
             topSpacer.className = 'yt-list-spacer';
-            topSpacer.style.height = (startIdx * LIST_ROW_HEIGHT) + 'px';
+            topSpacer.style.setProperty('--spacer-h', (startIdx * LIST_ROW_HEIGHT) + 'px');
             container.appendChild(topSpacer);
         }
 
@@ -589,13 +589,10 @@ function renderVirtualList(filtered) {
         if (bottomSpace > 0) {
             const bottomSpacer = document.createElement('div');
             bottomSpacer.className = 'yt-list-spacer';
-            bottomSpacer.style.height = bottomSpace + 'px';
+            bottomSpacer.style.setProperty('--spacer-h', bottomSpace + 'px');
             container.appendChild(bottomSpacer);
         }
     }
-
-    // Set explicit height for scroll
-    container.style.height = '';
 
     renderWindow();
 

@@ -233,7 +233,13 @@ export async function registerLibraryPanel(
     const unsubscribeLibrary = state.subscribe(throttledBroadcast);
 
     // Step 5: Wire message handler
+    // `onWebPanelMessage` returns void (no unsubscribe handle in the SDK).
+    // Guard against double-fire after deactivate by checking a disposed flag.
+    let disposed = false;
+
     ctx.ui.onWebPanelMessage(PANELS.LIBRARY, (envelope) => {
+        if (disposed) return;
+
         const parsed = parseInbound(envelope.data);
         if (!parsed) {
             // parseInbound already logs a redacted summary (keys only, no values)
@@ -251,9 +257,12 @@ export async function registerLibraryPanel(
         }
     });
 
-    // Return disposer -- clean up the library-update subscription.
-    // Guard clearTimeout for runtimes without timer APIs.
+    // Return disposer -- clean up the library-update subscription and
+    // disable the message handler. onWebPanelMessage has no SDK-level
+    // unsubscribe (returns void), so we use the `disposed` flag to
+    // no-op incoming messages after teardown.
     return () => {
+        disposed = true;
         if (typeof clearTimeout === 'function' && throttleTimer !== undefined) {
             clearTimeout(throttleTimer);
         }

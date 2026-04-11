@@ -10,6 +10,20 @@
  * @module webview/library/styles
  */
 
+/* ── Full-height layout ──────────────────────────────────────── */
+/* Required so .yt-library-container gets a real viewport height
+   and its overflow:auto scroll fires for virtualization. */
+
+html, body {
+    block-size: 100%;
+}
+
+body {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
 /* ── Header ──────────────────────────────────────────────────── */
 
 .yt-library-header {
@@ -86,6 +100,7 @@
 .yt-library-container {
     overflow-y: auto;
     flex: 1;
+    min-block-size: 0;
     padding: 8px;
 }
 
@@ -217,6 +232,8 @@
     display: flex;
     align-items: center;
     gap: 10px;
+    box-sizing: border-box;
+    block-size: 49px;
     padding-block: 6px;
     padding-inline: 8px;
     border-block-end: 1px solid var(--twopanez-text-ghost);
@@ -362,8 +379,14 @@
     margin-block-start: 16px;
 }
 
-/* ── Virtualization sentinel ─────────────────────────────────── */
+/* ── Virtualization spacers ───────────────────────────────────── */
+/* Spacer heights are set via the --spacer-h custom property.
+   This is the only dynamic sizing in the panel; it cannot be
+   pre-defined as CSS classes because the values depend on scroll
+   position and dataset size at runtime. The custom property
+   approach avoids direct element.style.* writes. */
 
 .yt-list-spacer {
     flex-shrink: 0;
+    block-size: var(--spacer-h, 0px);
 }
