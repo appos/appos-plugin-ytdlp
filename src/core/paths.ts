@@ -77,7 +77,7 @@ export async function initPaths(ctx: PluginContext): Promise<void> {
     initialised = true;
 
     if (homeDir !== null) {
-        console.info(`[yt-dlp] Home directory resolved: ${homeDir}`);
+        console.info('[yt-dlp] Home directory resolved successfully');
     } else {
         console.warn(
             '[yt-dlp] No home-directory API in SDK — ' +

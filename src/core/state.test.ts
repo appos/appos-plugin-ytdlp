@@ -300,11 +300,11 @@ function makeQueueFields(url: string): any {
 
     // ── Test: registerPanelForBroadcast + broadcastToWebPanels ─────
 
-    await testAsync('broadcastToWebPanels ignores dead panel and continues', async () => {
+    await testAsync('broadcastToWebPanels prunes dead panel and delivers to live panel', async () => {
         const ctx = createMockCtx();
         await initState(ctx);
 
-        // Override postToWebPanel to throw on the first panel
+        // Override postToWebPanel to throw on the dead panel
         const deliveredIds: string[] = [];
         ctx.ui.postToWebPanel = (panelId: string, _message: unknown) => {
             if (panelId === 'dead-panel') {
@@ -316,9 +316,23 @@ function makeQueueFields(url: string): any {
         registerPanelForBroadcast('dead-panel');
         registerPanelForBroadcast('live-panel');
 
+        // First broadcast: dead-panel fails and gets pruned
         broadcastToWebPanels({ v: 1, type: 'state-update' } as any);
-
         assert.ok(deliveredIds.includes('live-panel'), 'live panel received message');
+
+        // Second broadcast: dead-panel should NOT be retried
+        deliveredIds.length = 0;
+        let deadPanelRetried = false;
+        ctx.ui.postToWebPanel = (panelId: string, _message: unknown) => {
+            if (panelId === 'dead-panel') {
+                deadPanelRetried = true;
+            }
+            deliveredIds.push(panelId);
+        };
+
+        broadcastToWebPanels({ v: 1, type: 'state-update' } as any);
+        assert.equal(deadPanelRetried, false, 'dead panel was pruned and not retried');
+        assert.ok(deliveredIds.includes('live-panel'), 'live panel still receives messages');
     });
 
     // ── Test: settings snapshot ────────────────────────────────────

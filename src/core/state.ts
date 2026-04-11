@@ -56,6 +56,14 @@ let dependencyStatuses: DependencyStatus[] = [];
 const subscribers = new Set<Listener>();
 const panelIds = new Set<string>();
 
+/**
+ * Init-generation token. Incremented on every `initState()` call.
+ * Debounced callbacks capture the generation at creation time and
+ * no-op if the generation has changed, preventing stale writes
+ * from landing against a newer context.
+ */
+let initGeneration = 0;
+
 // Debounced writer references — assigned during initState.
 let persistQueue: (() => void) | null = null;
 let persistLibrary: (() => void) | null = null;
@@ -108,6 +116,10 @@ function hasTimers(): boolean {
  * @param pluginCtx - The plugin context provided by the host.
  */
 export async function initState(pluginCtx: PluginContext): Promise<void> {
+    // Bump generation so any pending debounced writes from a previous
+    // init cycle become no-ops and cannot land against the new context.
+    const gen = ++initGeneration;
+
     ctx = pluginCtx;
 
     // Load all shards in parallel
@@ -128,14 +140,17 @@ export async function initState(pluginCtx: PluginContext): Promise<void> {
         }
     }
 
-    // Wire writers
-    writeQueue = () => ctx!.cache.set(SHARD_QUEUE, queue, { persist: true });
-    writeLibrary = () => ctx!.cache.set(SHARD_LIBRARY, library, { persist: true });
-    writeHistory = () => ctx!.cache.set(SHARD_HISTORY, history, { persist: true });
+    // Wire writers — bound to the init-local pluginCtx so they always
+    // write to the correct cache instance.
+    const localCtx = pluginCtx;
+    writeQueue = () => localCtx.cache.set(SHARD_QUEUE, queue, { persist: true });
+    writeLibrary = () => localCtx.cache.set(SHARD_LIBRARY, library, { persist: true });
+    writeHistory = () => localCtx.cache.set(SHARD_HISTORY, history, { persist: true });
 
-    // Debounced writer wrapper: catch and log rejected cache.set promises
-    // so day-to-day writes never produce unhandled rejections.
+    // Debounced writer wrapper: catch rejected promises and guard
+    // against stale generation writes.
     const safeWrite = (writer: () => Promise<true>, shard: string): void => {
+        if (gen !== initGeneration) return; // stale — skip
         void writer().catch((err) => {
             console.error(`[yt-dlp] Failed to persist shard "${shard}":`, err);
         });
@@ -303,7 +318,8 @@ export function registerPanelForBroadcast(id: string): void {
  * Send a message to all registered WebView panels.
  *
  * Wraps each `postToWebPanel` call in try/catch so one dead panel
- * does not prevent delivery to the others.
+ * does not prevent delivery to the others. Dead panels are pruned
+ * from the set on first failure to avoid unbounded growth.
  *
  * @param message - The outbound message to broadcast.
  */
@@ -313,7 +329,8 @@ export function broadcastToWebPanels(message: PanelOutboundMessage): void {
         try {
             ctx.ui.postToWebPanel(panelId, message);
         } catch (err) {
-            console.warn(`[yt-dlp] postToWebPanel("${panelId}") failed:`, err);
+            console.warn(`[yt-dlp] postToWebPanel("${panelId}") failed — removing dead panel:`, err);
+            panelIds.delete(panelId);
         }
     }
 }
