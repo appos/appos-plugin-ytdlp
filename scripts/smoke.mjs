@@ -73,6 +73,13 @@ const toastLog = [];
 /** Collects postToWebPanel messages for assertion. */
 const panelMessages = [];
 
+/**
+ * Captured onWebPanelMessage handlers, keyed by panelId.
+ * Allows the smoke test to feed messages through the bundled code
+ * and verify that the shipped artifact's security/error logic works.
+ */
+const messageHandlers = {};
+
 function buildMockCtx() {
     const noop = () => {};
     const asyncNoop = async () => {};
@@ -109,7 +116,11 @@ function buildMockCtx() {
             postToWebPanel: (panelId, msg) => {
                 panelMessages.push({ panelId, msg });
             },
-            onWebPanelMessage: noop,
+            onWebPanelMessage: (panelId, handler) => {
+                // Capture the handler so we can feed messages through
+                // the bundled code for end-to-end assertions
+                messageHandlers[panelId] = handler;
+            },
             pipeShellToWebPanel: async () => ({ exitCode: 0, stdout: '', stderr: '' }),
             openInPane: noop,
             showPaneTab: noop,
@@ -201,6 +212,92 @@ const stateMsgs = panelMessages.filter((m) => m.msg.type === 'state-update');
 assert.ok(stateMsgs.length > 0, 'activation must broadcast state-update to panels');
 console.log(`OK: ${stateMsgs.length} state-update messages broadcast`);
 
+// ── Step 6: Exercise bundled security module via message handlers ────
+// Feed messages through the captured onWebPanelMessage handler to
+// verify the bundled security/error logic works end-to-end.
+
+console.log('\n--- Bundled security module (end-to-end) ---');
+
+const downloadHandler = messageHandlers['download'];
+assert.ok(downloadHandler, 'download panel message handler must be captured');
+console.log('OK: download panel message handler captured');
+
+// Test 1: Send a queue-download with blocked --exec flag through the
+// bundled code. The bundled security module should reject it and
+// produce an error toast.
+const toastCountBefore = toastLog.length;
+const panelCountBefore = panelMessages.length;
+
+downloadHandler({
+    data: {
+        v: 1,
+        type: 'queue-download',
+        requestId: 'smoke-test-blocked-args',
+        url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+        format: 'best',
+        quality: 'best',
+        advancedArgs: ['--exec', 'rm -rf /'],
+    },
+});
+
+// The handler is async (runs via Promise.resolve().then(...)), so we
+// need to yield to the microtask queue for it to complete.
+await new Promise((r) => setTimeout(r, 50));
+
+// The bundled preValidateEnqueueArgs should have caught --exec and
+// produced both a toast error and an enqueue-ack with ok:false.
+const blockedToasts = toastLog.slice(toastCountBefore);
+const blockedAcks = panelMessages.slice(panelCountBefore).filter(
+    (m) => m.msg.type === 'enqueue-ack' && m.msg.requestId === 'smoke-test-blocked-args',
+);
+
+assert.ok(
+    blockedToasts.some((t) => t.kind === 'error'),
+    'Bundled security module must reject --exec via toast error',
+);
+console.log('OK: bundled security module rejected --exec (toast error)');
+
+assert.ok(
+    blockedAcks.length > 0 && blockedAcks[0].msg.ok === false,
+    'Bundled security module must return enqueue-ack ok:false for blocked args',
+);
+console.log('OK: bundled security module returned enqueue-ack ok:false');
+
+// Test 2: Send a queue-download with an invalid URL (leading dash).
+// The bundled URL validator should reject it.
+const toastCountBefore2 = toastLog.length;
+const panelCountBefore2 = panelMessages.length;
+
+downloadHandler({
+    data: {
+        v: 1,
+        type: 'queue-download',
+        requestId: 'smoke-test-bad-url',
+        url: '-malicious-flag',
+        format: 'best',
+        quality: 'best',
+    },
+});
+
+await new Promise((r) => setTimeout(r, 50));
+
+const badUrlToasts = toastLog.slice(toastCountBefore2);
+const badUrlAcks = panelMessages.slice(panelCountBefore2).filter(
+    (m) => m.msg.type === 'enqueue-ack' && m.msg.requestId === 'smoke-test-bad-url',
+);
+
+assert.ok(
+    badUrlToasts.some((t) => t.kind === 'error'),
+    'Bundled URL validator must reject dash-prefixed URL via toast error',
+);
+console.log('OK: bundled URL validator rejected dash-prefixed URL');
+
+assert.ok(
+    badUrlAcks.length > 0 && badUrlAcks[0].msg.ok === false,
+    'Bundled URL validator must return enqueue-ack ok:false for bad URL',
+);
+console.log('OK: bundled URL validator returned enqueue-ack ok:false');
+
 // Call deactivate
 try {
     await sandbox.globalThis.deactivate();
@@ -210,7 +307,7 @@ try {
 }
 console.log('OK: deactivate() returned without throwing');
 
-// ── Step 6: Source-level cross-checks ───────────────────────────────
+// ── Step 7: Source-level error parser cross-checks ──────────────────
 // These import directly from TypeScript source (resolved by tsx) as a
 // secondary validation layer. The primary bundle-level checks above
 // ensure the shipped artifact works; these verify source correctness.
@@ -280,7 +377,7 @@ assert.equal(extractErrorLine('WARNING: foo\nERROR: bar\n'), 'ERROR: bar');
 assert.equal(extractErrorLine('no match'), '');
 console.log('OK: extractErrorLine');
 
-// ── Step 7: Source-level security cross-checks ──────────────────────
+// ── Step 8: Source-level security cross-checks ──────────────────────
 
 console.log('\n--- Source-level security cross-checks ---');
 
