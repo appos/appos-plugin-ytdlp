@@ -6,7 +6,7 @@
  * the pattern matching engine that transforms CLI output into UI feedback.
  */
 
-import { ParsedError } from '../types';
+import type { ParsedError } from '../types';
 import { ERROR_PATTERNS } from '../constants';
 
 /**

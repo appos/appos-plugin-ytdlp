@@ -4,6 +4,14 @@ All notable changes to the yt-dlp Media Downloader plugin will be documented in 
 
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.0.0] - TBD
+
+### Changed
+- Migrated to `@appos.space/plugin-types`, `@appos.space/view-builders`, `@appos.space/plugin-utils` SDK packages
+- Adopted fn-50 host dependency management (removed manual dependency checker)
+- Consolidated to 2 WebView panels (download + library)
+- Canonical settings keys: outputDir, proxyUrl, filenameTemplate, defaultFormat, defaultQuality, metadataDepth
+
 ## [Unreleased]
 
 ### Added

@@ -5,16 +5,12 @@
         "moduleResolution": "bundler",
         "strict": true,
         "noEmit": true,
-        "esModuleInterop": true,
+        "verbatimModuleSyntax": true,
         "skipLibCheck": true,
         "forceConsistentCasingInFileNames": true,
         "resolveJsonModule": true,
         "isolatedModules": true,
-        "paths": {
-            "@appos.space/plugin-types": ["./node_modules/@appos.space/plugin-types/dist"],
-            "@appos.space/plugin-utils": ["./node_modules/@appos.space/plugin-utils/dist"],
-            "@appos.space/view-builders": ["./node_modules/@appos.space/view-builders/dist"]
-        }
+        "lib": ["ES2020", "DOM"]
     },
     "include": ["src/**/*.ts"],
     "exclude": ["node_modules", "dist"]

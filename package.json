@@ -6,11 +6,14 @@
     "scripts": {
         "build": "node build.mjs",
         "watch": "node build.mjs --watch",
-        "typecheck": "tsc --noEmit"
+        "typecheck": "tsc --noEmit",
+        "test:smoke": "tsx scripts/smoke.mjs",
+        "test:units": "echo 'no unit tests yet'"
     },
     "devDependencies": {
         "@appos.space/plugin-types": "file:../plugin-sdk/packages/plugin-types",
         "esbuild": "^0.20.0",
+        "tsx": "^4.19.0",
         "typescript": "^5.4.0"
     },
     "dependencies": {

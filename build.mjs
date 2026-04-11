@@ -14,6 +14,7 @@ const buildOptions = {
     entryPoints: ['src/main.ts'],
     bundle: true,
     format: 'iife',
+    platform: 'browser',
     target: 'es2020',
     outfile: 'dist/main.js',
     sourcemap: true,

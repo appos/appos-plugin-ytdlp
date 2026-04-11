@@ -23,11 +23,11 @@
 
 ## Requirements
 
-- **AppOS (2Panez)** v1.5.0 or later
+- **AppOS (2Panez)** v2.4.0 or later
 - **yt-dlp** — Install via Homebrew: `brew install yt-dlp`
-- **ffmpeg** — Install via Homebrew: `brew install ffmpeg`
+- **ffmpeg** (optional) — Install via Homebrew: `brew install ffmpeg`
 
-The plugin checks for these on startup and shows a setup wizard if they're missing.
+Missing dependencies are surfaced in the host's Dependency Issues sidebar with install hints and clickable links.
 
 ## Installation
 
@@ -55,12 +55,10 @@ src/
 ├── constants.ts         # Error patterns, config, panel IDs
 ├── core/
 │   ├── state.ts         # Central state (Cache API backed)
-│   ├── dependency-checker.ts  # yt-dlp/ffmpeg detection
 │   └── error-parser.ts  # stderr → human-readable messages
 ├── panels/
-│   ├── download-form.ts # WebView: URL input + format selection
-│   ├── queue-dashboard.ts # WebView: download progress
-│   └── library-browser.ts  # WebView: media library
+│   ├── download-panel.ts  # WebView: URL input + format selection + queue
+│   └── library-panel.ts   # WebView: media library
 ├── services/
 │   ├── downloader.ts    # Shell execution + progress parsing
 │   ├── metadata-service.ts  # yt-dlp --dump-json probing
