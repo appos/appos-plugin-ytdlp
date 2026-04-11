@@ -93,25 +93,37 @@ export function throttleEmit(ms, fn) {
  * });
  */
 export function renderList(container, items, { getKey, render }) {
+    // Build a map of existing keyed elements for O(1) lookup
+    const existingByKey = new Map();
+    for (const child of Array.from(container.children)) {
+        const key = child.getAttribute('data-key');
+        if (key) existingByKey.set(key, child);
+    }
+
     const newKeys = new Set(items.map(getKey));
 
     // Remove elements whose keys are gone
-    for (const child of Array.from(container.children)) {
-        const key = child.getAttribute('data-key');
-        if (key && !newKeys.has(key)) {
+    for (const [key, child] of existingByKey) {
+        if (!newKeys.has(key)) {
             child.remove();
+            existingByKey.delete(key);
         }
     }
 
-    // Add or update
-    for (const item of items) {
+    // Add, update, and reorder to match items array
+    let nextSibling = null;
+    for (let i = items.length - 1; i >= 0; i--) {
+        const item = items[i];
         const key = getKey(item);
-        let existing = container.querySelector('[data-key="' + CSS.escape(key) + '"]');
+        const existing = existingByKey.get(key) || null;
         const el = render(item, existing);
         el.setAttribute('data-key', key);
-        if (!existing) {
-            container.appendChild(el);
+
+        // insertBefore(el, null) === appendChild — works for new and reordered nodes
+        if (el !== nextSibling) {
+            container.insertBefore(el, nextSibling);
         }
+        nextSibling = el;
     }
 }
 

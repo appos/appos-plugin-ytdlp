@@ -56,9 +56,14 @@ if (window.twopanez) {
             return;
         }
 
-        // Version guard: drop non-v1 messages
-        if (typeof data !== 'object' || data === null || data.v !== PROTOCOL_VERSION) {
-            console.warn('[yt-dlp bridge] Dropped inbound message without v:' + PROTOCOL_VERSION, typeof data);
+        // Version + type guard: drop malformed messages
+        if (
+            typeof data !== 'object' ||
+            data === null ||
+            data.v !== PROTOCOL_VERSION ||
+            typeof data.type !== 'string'
+        ) {
+            console.warn('[yt-dlp bridge] Dropped malformed inbound (missing v:' + PROTOCOL_VERSION + ' or type)', typeof data);
             return;
         }
 

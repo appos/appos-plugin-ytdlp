@@ -89,7 +89,7 @@ export function renderDegradedBanner(container, statuses, { onRecheck }) {
     recheckBtn.className = 'yt-button yt-button--secondary yt-degraded-banner__recheck';
     recheckBtn.type = 'button';
     recheckBtn.textContent = 'I installed it \u2014 re-check';
-    recheckBtn.addEventListener('click', onRecheck, { once: true });
+    recheckBtn.addEventListener('click', onRecheck);
 
     actionsDiv.appendChild(recheckBtn);
     contentDiv.appendChild(actionsDiv);
