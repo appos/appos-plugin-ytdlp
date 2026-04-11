@@ -387,19 +387,28 @@ async function activate(ctx: PluginContext): Promise<void> {
     }
 
     // ── Step 10: Initial dependency snapshot ─────────────────────────
-    // Seed wasYtDlpAvailable BEFORE calling handleDependencyStatus so
-    // the initial snapshot triggers resume exactly once (not twice).
-    // handleDependencyStatus only resumes on false->true transitions,
-    // so we must set wasYtDlpAvailable=false here to allow that first
-    // transition. wasYtDlpAvailable was already reset at the top of
-    // activate(), so this is a no-op but makes the intent explicit.
+    // Query initial deps and broadcast to panels, but DO NOT resume
+    // the queue yet -- first-run workspace apply must complete first
+    // (step 11) so the UI is visible before downloads start.
+    let initialYtDlpAvailable = false;
     try {
         const initialDeps = await ctx.lifecycle.getDependencyStatus();
-        // Let handleDependencyStatus perform the resume if yt-dlp is
-        // available. This is the SINGLE resume point during startup --
-        // no separate step 12 needed, avoiding a race with duplicate
-        // resume calls.
-        handleDependencyStatus(ctx, initialDeps);
+        // Store + broadcast without triggering resume (wasYtDlpAvailable
+        // is false, so handleDependencyStatus would resume -- we skip it
+        // and handle resume explicitly in step 12).
+        state.setDependencyStatuses(initialDeps);
+        state.broadcastToWebPanels({
+            v: 1,
+            type: 'dependency-banner',
+            statuses: [...initialDeps],
+        });
+        state.broadcastToWebPanels({
+            v: 1,
+            type: 'dependency-status',
+            statuses: [...initialDeps],
+        });
+        initialYtDlpAvailable = isYtDlpSatisfied(initialDeps);
+        wasYtDlpAvailable = initialYtDlpAvailable;
     } catch (err) {
         console.warn('[yt-dlp] getDependencyStatus() failed -- dependency state unknown:', err);
     }
@@ -411,7 +420,16 @@ async function activate(ctx: PluginContext): Promise<void> {
         console.warn('[yt-dlp] applyIfFirstRun failed:', err);
     }
 
-    // ── Step 12: Flush state on app quit ─────────────────────────────
+    // ── Step 12: Resume interrupted queue ────────────────────────────
+    // Now that the workspace is applied and panels are visible, resume
+    // any interrupted downloads if yt-dlp is available.
+    if (initialYtDlpAvailable) {
+        void resumeInterruptedQueue().catch((err) => {
+            console.warn('[yt-dlp] resumeInterruptedQueue failed:', err);
+        });
+    }
+
+    // ── Step 13: Flush state on app quit ─────────────────────────────
     // events.subscribe returns a string token (confirmed in fn-2.14).
     try {
         const quitToken = ctx.events.subscribe('app.willQuit', async () => {
@@ -426,7 +444,7 @@ async function activate(ctx: PluginContext): Promise<void> {
         console.warn('[yt-dlp] Failed to subscribe to app.willQuit:', err);
     }
 
-    // ── Step 13: Settings change listener ───────────────────────────
+    // ── Step 14: Settings change listener ───────────────────────────
     // Broadcasts settings-update to all panels when any setting changes.
     try {
         const settingsResult = ctx.settings.onChange((_key, _newValue, _oldValue) => {
