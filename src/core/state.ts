@@ -3,14 +3,22 @@
  *
  * Persistence uses the Cache API with four sharded keys, each backed by
  * its own debounced writer (500 ms). The pub/sub layer notifies in-process
- * subscribers on every mutation and fans out `state-update` messages to
- * all registered WebView panels.
+ * subscribers on every mutation AND fans out `state-update` messages to
+ * all registered WebView panels so they always have fresh state.
  *
- * Shard layout:
- *   `ytdlp:queue`       — QueueEntry[]
- *   `ytdlp:library`     — LibraryEntry[]
- *   `ytdlp:history`     — string[] (recently-used URLs, capped at 100)
- *   `ytdlp:initialized` — boolean  (first-run gate)
+ * Shard layout (three eagerly loaded, one lazy):
+ *   `ytdlp:queue`       — QueueEntry[]         (eager — loaded in initState)
+ *   `ytdlp:library`     — LibraryEntry[]        (eager — loaded in initState)
+ *   `ytdlp:history`     — string[]              (eager — loaded in initState)
+ *   `ytdlp:initialized` — boolean               (lazy  — read via isFirstRun())
+ *
+ * The `initialized` flag is intentionally lazy-loaded because it is only
+ * checked once during the activation sequence and never read again. It
+ * does not participate in `flushPersistedState` because its write path
+ * (`markFirstRunComplete`) is always immediate (no debounce).
+ *
+ * Branch choice: **Branch A** — `toggleFavorite` uses closures; no file
+ * annotation hooks (the SDK does not expose a `fileAnnotation` API).
  *
  * @module state
  */
@@ -60,7 +68,11 @@ let writeHistory: (() => Promise<true>) | null = null;
 
 // ── Internal helpers ───────────────────────────────────────────────
 
-/** Notify all subscribers that state changed. */
+/**
+ * Notify all in-process subscribers and broadcast `state-update` to
+ * all registered WebView panels. This is the single fan-out point for
+ * every state mutation.
+ */
 function notify(): void {
     for (const listener of subscribers) {
         try {
@@ -69,6 +81,10 @@ function notify(): void {
             console.error('[yt-dlp] Subscriber threw:', err);
         }
     }
+
+    // Fan out canonical state-update to all registered panels so they
+    // never go stale. The payload includes settings + dependency info.
+    emitStateUpdate();
 }
 
 /**
@@ -84,9 +100,10 @@ function hasTimers(): boolean {
 /**
  * Initialise state from the Cache API.
  *
- * Loads all four shards in parallel, transitions any `downloading`
- * entries to `paused` (so `resumeInterruptedQueue` can re-enqueue them),
- * and wires debounced writers.
+ * Loads the three mutable shards (queue, library, history) in parallel,
+ * transitions any `downloading` entries to `paused` (so
+ * `resumeInterruptedQueue` can re-enqueue them), and wires debounced
+ * writers. The `initialized` shard is lazy-loaded via `isFirstRun()`.
  *
  * @param pluginCtx - The plugin context provided by the host.
  */
@@ -296,6 +313,10 @@ export function broadcastToWebPanels(message: PanelOutboundMessage): void {
 /**
  * Immediately flush all pending debounced writes to the Cache API.
  *
+ * Writes the three mutable shards (queue, library, history). The
+ * `initialized` shard is excluded because `markFirstRunComplete`
+ * always writes immediately (no debounce to flush).
+ *
  * Called by `deactivate` and `app.willQuit` to ensure nothing is lost.
  */
 export async function flushPersistedState(): Promise<void> {
@@ -390,9 +411,30 @@ export function getSettingsSnapshot(): SettingsSnapshot {
 }
 
 /**
+ * Broadcast the canonical `state-update` message to all registered panels.
+ *
+ * Builds a full snapshot including queue, library, history, settings,
+ * and dependency statuses. Called internally by `notify()` on every
+ * mutation so panels never go stale.
+ */
+export function emitStateUpdate(): void {
+    if (panelIds.size === 0) return;
+    broadcastToWebPanels({
+        v: 1,
+        type: 'state-update',
+        queue,
+        library,
+        history,
+        settings: getSettingsSnapshot(),
+        dependencyStatuses: [...dependencyStatuses],
+    });
+}
+
+/**
  * Broadcast a `settings-update` message to all registered panels.
  *
  * Reads a fresh snapshot and sends `{ v:1, type:'settings-update', settings }`.
+ * Called from main.ts when a settings change is detected.
  */
 export function emitSettingsUpdate(): void {
     const settings = getSettingsSnapshot();

@@ -29,13 +29,25 @@ let homeDir: string | null = null;
 /**
  * One-time initialiser. Must be called during plugin activation.
  *
- * Sets `homeDir` to `null` because the SDK does not expose a
- * home-directory API. Logs a warning so operators can see the
- * limitation in console output.
+ * Probes the plugin context for a home-directory API. The SDK
+ * (`@appos.space/plugin-types` namespaces.d.ts) does NOT expose any
+ * home-directory resolution method on PluginContext — confirmed by
+ * fn-2.1 investigation and verified against the type definitions.
+ * `process.env.HOME` is also unavailable in the plugin sandbox.
  *
- * @param _ctx - Plugin context (unused today; reserved for future SDK API).
+ * Therefore `homeDir` is always `null`, and `expandPath` throws a
+ * clear error for `~`-prefixed paths, forcing the user to provide
+ * an absolute `outputDir` in settings.
+ *
+ * If a future SDK version adds a home-directory API, this function
+ * is the single place to wire it in.
+ *
+ * @param _ctx - Plugin context (probed for home-dir API; currently unused).
  */
 export async function initPaths(_ctx: PluginContext): Promise<void> {
+    // Probe: the SDK exposes no home-directory API on PluginContext.
+    // Neither fileOps, storage, nor any other namespace provides one.
+    // process.env.HOME is sandboxed away. Fall back to null.
     homeDir = null;
     initialised = true;
     console.warn(

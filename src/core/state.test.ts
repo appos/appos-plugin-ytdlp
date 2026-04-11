@@ -27,6 +27,7 @@ import {
     isYtDlpAvailable,
     isFfmpegAvailable,
     getSettingsSnapshot,
+    emitStateUpdate,
 } from './state.ts';
 
 let passed = 0;
@@ -133,7 +134,7 @@ function makeQueueFields(url: string): any {
 
     // ── Test: initState loads four shards in parallel ──────────────
 
-    await testAsync('initState loads four shards in parallel', async () => {
+    await testAsync('initState loads three mutable shards in parallel (initialized is lazy)', async () => {
         const ctx = createMockCtx({
             'ytdlp:queue': [
                 { id: 'q1', url: 'https://example.com', status: 'queued', progress: 0 },
@@ -187,6 +188,40 @@ function makeQueueFields(url: string): any {
         assert.equal(getQueue()[0].id, id);
 
         unsub();
+    });
+
+    // ── Test: enqueue broadcasts state-update to registered panels ─
+
+    await testAsync('enqueue broadcasts state-update with settings and deps to panels', async () => {
+        const ctx = createMockCtx();
+        await initState(ctx);
+
+        const broadcasts: Array<{ panelId: string; message: any }> = [];
+        ctx.ui.postToWebPanel = (panelId: string, message: unknown) => {
+            broadcasts.push({ panelId, message: message as any });
+        };
+
+        registerPanelForBroadcast('test-panel');
+
+        setDependencyStatuses([
+            { name: 'yt-dlp', satisfied: true } as any,
+        ]);
+
+        enqueue(makeQueueFields('https://example.com/broadcast-test'));
+
+        // Should have broadcast a state-update
+        const stateUpdates = broadcasts.filter((b) => b.message?.type === 'state-update');
+        assert.ok(stateUpdates.length >= 1, 'state-update was broadcast');
+
+        const msg = stateUpdates[0].message;
+        assert.equal(msg.v, 1);
+        assert.equal(msg.type, 'state-update');
+        assert.ok(Array.isArray(msg.queue), 'state-update includes queue');
+        assert.ok(Array.isArray(msg.library), 'state-update includes library');
+        assert.ok(Array.isArray(msg.history), 'state-update includes history');
+        assert.ok(msg.settings != null, 'state-update includes settings');
+        assert.ok(Array.isArray(msg.dependencyStatuses), 'state-update includes dependencyStatuses');
+        assert.equal(msg.dependencyStatuses.length, 1);
     });
 
     // ── Test: updateQueueEntry patches fields ──────────────────────
@@ -244,7 +279,7 @@ function makeQueueFields(url: string): any {
 
     // ── Test: flushPersistedState writes all shards immediately ────
 
-    await testAsync('flushPersistedState writes all four shards immediately', async () => {
+    await testAsync('flushPersistedState writes all three mutable shards immediately', async () => {
         const ctx = createMockCtx();
         const written = new Set<string>();
         ctx.cache.set = async (key: string, value: unknown, _opts?: unknown) => {
