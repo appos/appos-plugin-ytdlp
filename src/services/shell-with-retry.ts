@@ -93,6 +93,15 @@ export interface RetryOptions {
 
     /** Called before each attempt with 1-based attempt number and max. */
     onAttempt?: (attempt: number, max: number) => void;
+
+    /**
+     * Optional abort check. When provided, called before each new attempt.
+     * If it returns `true`, the retry loop exits immediately with the last
+     * result (or a synthetic exit-code-0 result if no attempt ran yet).
+     * This allows external cancellation to stop the loop at attempt boundaries
+     * without waiting for the full maxAttempts cycle.
+     */
+    isAborted?: () => boolean;
 }
 
 /** Options for building yt-dlp resume-friendly args. */
@@ -182,6 +191,9 @@ async function retrySingle(
     if (first.exitCode === 0) return first;
     if (!isTimeoutExit(first.exitCode) && !hasTimeoutMessage(first.stderr)) return first;
 
+    // Check abort before launching second attempt
+    if (retry.isAborted?.()) return first;
+
     retry.onAttempt?.(2, 2);
     return executor(options);
 }
@@ -202,6 +214,16 @@ async function retryProgressAware(
     let lastResult: ShellExecuteResult | undefined;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        // Check abort before launching a new attempt — stops the loop at
+        // attempt boundaries when external cancellation is requested.
+        if (retry.isAborted?.()) {
+            if (lastResult) {
+                return { ...lastResult, stdout: accumulated.stdout, stderr: accumulated.stderr };
+            }
+            // No attempt ran yet — return a synthetic cancelled result
+            return { exitCode: 1, stdout: accumulated.stdout, stderr: accumulated.stderr };
+        }
+
         const previousPercent = progressOf(accumulated);
         retry.onAttempt?.(attempt, maxAttempts);
 

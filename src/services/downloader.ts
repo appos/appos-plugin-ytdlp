@@ -758,8 +758,12 @@ async function runOne(entry: QueueEntry): Promise<void> {
 
     /** Process a single complete stdout line. */
     const processStdoutLine = (line: string): void => {
+        // Suppress state/progress mutations once abort is requested —
+        // prevents late markers from overwriting the cancelled state.
+        const aborted = active?.abortRequested === true;
+
         const progress = parseProgress(line);
-        if (progress) {
+        if (progress && !aborted) {
             broadcastProgress(
                 progress.percent,
                 progress.speed,
@@ -790,10 +794,13 @@ async function runOne(entry: QueueEntry): Promise<void> {
         }
 
         // Post-processing state transitions: [Merger], [ExtractAudio], [PostProcess]
+        // Suppressed when abort requested to avoid overwriting cancelled state.
         if (
-            line.includes('[Merger]') ||
-            line.includes('[ExtractAudio]') ||
-            line.includes('[PostProcess]')
+            !aborted && (
+                line.includes('[Merger]') ||
+                line.includes('[ExtractAudio]') ||
+                line.includes('[PostProcess]')
+            )
         ) {
             state.updateQueueEntry(entry.id, { status: 'extracting' });
             state.broadcastToWebPanels({
@@ -871,6 +878,8 @@ async function runOne(entry: QueueEntry): Promise<void> {
                 maxAttempts: max,
             });
         },
+        // Thread cancellation into retry loop — checked before each new attempt
+        isAborted: () => active?.abortRequested === true,
     };
 
     // Run with retry
@@ -973,11 +982,40 @@ async function runOne(entry: QueueEntry): Promise<void> {
             }
         }
 
-        // Guard: do NOT create a LibraryEntry or mark complete without a
-        // concrete file path. If no path could be parsed despite exit-0,
-        // this is an unknown parser miss — treat as failure so downstream
-        // actions don't break on blank entries.
+        // Guard: do NOT create a LibraryEntry without a concrete file path.
+        // Distinguish two pathless cases:
+        //   1. "has already been recorded in the archive" — benign skip,
+        //      mark complete without library entry (file already exists).
+        //   2. Unknown parser miss — treat as failure so downstream actions
+        //      don't break on blank entries.
         if (!finalFilePath) {
+            const isArchiveRecorded =
+                result.stdout.includes('has already been recorded') ||
+                result.stdout.includes('has already been downloaded');
+
+            if (isArchiveRecorded) {
+                // Benign skip — file was already downloaded in a prior session.
+                // Mark complete without adding to library (it may already be there).
+                console.info(
+                    `[yt-dlp] archive skip for ${entry.id} — already recorded`,
+                );
+
+                state.updateQueueEntry(entry.id, {
+                    status: 'complete',
+                    progress: 100,
+                });
+
+                state.broadcastToWebPanels({
+                    v: 1,
+                    type: 'download-status',
+                    id: entry.id,
+                    status: 'complete',
+                });
+
+                return;
+            }
+
+            // Unknown parser miss — genuine failure
             console.warn(
                 `[yt-dlp] exit 0 but no file path found for ${entry.id} — treating as failure`,
             );
