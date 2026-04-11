@@ -111,8 +111,11 @@ function hasTimeoutMessage(stderr: string): boolean {
 }
 
 /**
- * Tail-preserving append: keep the newest `MAX_ACCUMULATED_BYTES` of the string.
+ * Tail-preserving append: keep the newest `MAX_ACCUMULATED_BYTES` characters.
  * Drops from the start so that completion markers at the end are retained.
+ *
+ * Note: cap is character-based (UTF-16 code units), not byte-based.
+ * For yt-dlp output (predominantly ASCII) this is effectively equivalent.
  */
 function cappedAppend(existing: string, chunk: string): string {
     const combined = existing + chunk;
@@ -156,6 +159,10 @@ export async function shellWithRetry(
         return retrySingle(executor, clamped, retry);
     }
 
+    if (!retry.progressOf) {
+        throw new Error('shellWithRetry: progressOf callback is required for progress-aware strategy');
+    }
+
     return retryProgressAware(executor, clamped, retry);
 }
 
@@ -183,9 +190,9 @@ async function retryProgressAware(
     options: ShellExecuteOptions,
     retry: RetryOptions,
 ): Promise<ShellExecuteResult> {
-    const maxAttempts = retry.maxAttempts ?? 20;
-    const maxStalls = retry.maxStalls ?? 3;
-    const progressOf = retry.progressOf ?? (() => 0);
+    const maxAttempts = Math.max(1, retry.maxAttempts ?? 20);
+    const maxStalls = Math.max(1, retry.maxStalls ?? 3);
+    const progressOf = retry.progressOf!;
 
     const accumulated = { stdout: '', stderr: '' };
     let stallCount = 0;

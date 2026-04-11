@@ -200,6 +200,56 @@ async function main() {
         assert.ok(result.stdout.includes('final'), 'final chunk should be in output');
     });
 
+    // 10. progress-aware throws when progressOf is missing
+    await test('progress-aware — throws without progressOf', async () => {
+        const { executor } = fakeExecutor([
+            { exitCode: 0, stdout: '', stderr: '' },
+        ]);
+        await assert.rejects(
+            () => shellWithRetry(executor, { command: 'yt-dlp' }, { retry: 'progress-aware' }),
+            { message: /progressOf callback is required/ },
+        );
+    });
+
+    // 11. maxAttempts clamped to 1 when 0
+    await test('progress-aware — maxAttempts 0 clamped to 1', async () => {
+        const { executor, calls } = fakeExecutor([
+            { exitCode: 0, stdout: 'ok', stderr: '' },
+        ]);
+        const result = await shellWithRetry(
+            executor,
+            { command: 'yt-dlp' },
+            {
+                retry: 'progress-aware',
+                progressOf: () => 0,
+                maxAttempts: 0,
+            },
+        );
+        assert.equal(calls.length, 1);
+        assert.equal(result.exitCode, 0);
+    });
+
+    // 12. maxStalls clamped to 1 when 0
+    await test('progress-aware — maxStalls 0 clamped to 1', async () => {
+        const { executor, calls } = fakeExecutor([
+            { exitCode: 143, stdout: '', stderr: '' },
+            { exitCode: 143, stdout: '', stderr: '' }, // should never reach
+        ]);
+        const result = await shellWithRetry(
+            executor,
+            { command: 'yt-dlp' },
+            {
+                retry: 'progress-aware',
+                progressOf: () => 0,
+                maxStalls: 0,
+                maxAttempts: 10,
+            },
+        );
+        // maxStalls clamped to 1 — one stall then stop
+        assert.equal(calls.length, 1);
+        assert.equal(result.exitCode, 143);
+    });
+
     // ── yt-dlp convenience tests ───────────────────────────────────────
 
     console.log('\nyt-dlp convenience tests\n');
