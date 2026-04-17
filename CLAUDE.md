@@ -2,18 +2,18 @@
 
 ## Project Overview
 
-Flagship yt-dlp GUI plugin for AppOS (2Panez). First title in the AppOS Plugin Store.
+Flagship yt-dlp GUI plugin for AppOS. First title in the AppOS Plugin Store.
 Turns the yt-dlp CLI into a polished, non-programmer-friendly media downloader.
 
 ## Key References
 
-- **Spec**: See `yt-dlp-plugin-spec.md` in the 2Panez repo (~/Documents/GitHub/_90-percent-done/2Panes/Bifocal/)
+- **Spec**: See `yt-dlp-plugin-spec.md` in the AppOS repo (../AppOS-Desktop)
 - **Plugin API types**: `@appos.space/plugin-types` (SDK package)
 - **Plugin utilities**: `@appos.space/plugin-utils` (formatSize, debounce, generateId, etc.)
 - **View builders**: `@appos.space/view-builders` (vstack, section, button, etc.)
-- **DX Report**: ~/Documents/GitHub/AppOS/community-plugins/PLUGIN-DX-REPORT.md
-- **Community plugins** (patterns): ~/Documents/GitHub/AppOS/community-plugins/plugins/
-- **AppOS extension API docs**: ~/Documents/GitHub/AppOS/community-plugins/EXTENSION-API.md
+- **DX Report**: ../community-plugins/PLUGIN-DX-REPORT.md
+- **Community plugins** (patterns): ../community-plugins/plugins/
+- **AppOS extension API docs**: ../community-plugins/EXTENSION-API.md
 
 ## Architecture
 

@@ -49,7 +49,7 @@ import {
 } from './services/downloader';
 import { registerDownloadPanel } from './panels/download-panel';
 import { registerLibraryPanel } from './panels/library-panel';
-import { registerWorkspace, applyIfFirstRun } from './workspace/template';
+import { registerWorkspace, applyIfFirstRun, WORKSPACE_ID } from './workspace/template';
 import { registerMenubar } from './menubar/menubar';
 import { registerSmartFolders } from './smart-folders/filters';
 import { isValidMediaUrl } from './core/security';
@@ -149,33 +149,49 @@ async function activate(ctx: PluginContext): Promise<void> {
     // Reset transition tracker for fresh activation
     wasYtDlpAvailable = false;
 
-    // ── Step 1: Load persisted state ────────────────────────────────
-    // Restores queue/library/history from cache. Any entries in
-    // `downloading` state are transitioned to `paused` for resume.
+    // ── Step 0: Diagnostic — proves activate() is running ────────────
+    // Runs before anything that could throw. If the user sees no toast
+    // on 2Panez launch, activate() never ran at all — investigate
+    // plugin registration, not plugin code.
     try {
-        await state.initState(ctx);
-    } catch (err) {
-        console.error('[yt-dlp] initState failed:', err);
-        // State is critical -- cannot continue without it
-        throw err;
-    }
+        void ctx.feedback.toast('yt-dlp plugin activated', { kind: 'info' });
+    } catch { /* best effort */ }
 
-    // ── Step 2: Initialize path helpers ─────────────────────────────
-    // Must run before anything that resolves outputDir, archivePath, etc.
-    try {
-        await initPaths(ctx);
-    } catch (err) {
-        console.error('[yt-dlp] initPaths failed:', err);
-        // Paths are critical for downloads
-        throw err;
-    }
-
-    // ── Step 3: Wire the downloader BEFORE panels ───────────────────
-    // Panel message handlers can safely call downloader APIs the moment
-    // a fast-loading webview sends `queue-download`.
+    // ── Steps 1-3: Non-blocking init ──────────────────────────────────
+    // State loading (cache.get) can HANG indefinitely — the host cache
+    // API sometimes never resolves, which previously blocked activate()
+    // from ever reaching workspace apply. Fire init as a background
+    // promise and let activate() race through to the UI steps.
+    //
+    // initDownloader / setDownloadPanelOpen are synchronous variable
+    // assignments — always safe inline.
     initDownloader(ctx);
     setDownloadPanelOpen(true);
 
+    // Background init: state + paths. Panels will show empty state until
+    // this completes, which is acceptable — visible-but-empty beats
+    // invisible-because-hung.
+    void (async () => {
+        try {
+            await state.initState(ctx);
+        } catch (err) {
+            console.error('[yt-dlp] initState failed (empty state):', err);
+            try {
+                void ctx.feedback.toast(
+                    `yt-dlp cache load failed: ${err instanceof Error ? err.message : String(err)}`,
+                    { kind: 'error' },
+                );
+            } catch { /* best effort */ }
+        }
+        try {
+            await initPaths(ctx);
+        } catch (err) {
+            console.error('[yt-dlp] initPaths failed:', err);
+        }
+        try {
+            void ctx.feedback.toast('yt-dlp state loaded', { kind: 'info' });
+        } catch { /* best effort */ }
+    })();
     // ── Step 3b: Validate output directory ──────────────────────────
     try {
         let outputDir = (ctx.settings.get('outputDir') as string | null)?.trim() || '';
@@ -193,13 +209,15 @@ async function activate(ctx: PluginContext): Promise<void> {
             ctx.settings.set('outputDir', dirResult.resolved);
         } else if (outputDir) {
             ctx.settings.set('outputDir', '');
-            await ctx.feedback.toast(
+            // void — never await toast during activation (host may never resolve)
+            void ctx.feedback.toast(
                 'Download directory is invalid \u2014 please set an absolute path in plugin settings.',
                 { kind: 'warning' },
             );
             ctx.settings.openUI();
         } else {
-            await ctx.feedback.toast(
+            // void — never await toast during activation (host may never resolve)
+            void ctx.feedback.toast(
                 'Please set your download directory in plugin settings before downloading.',
                 { kind: 'warning' },
             );
@@ -268,14 +286,22 @@ async function activate(ctx: PluginContext): Promise<void> {
 
     try {
         const r2 = ctx.commands.register('open-download-panel', {
-            title: 'Open Download Panel',
+            title: 'Open yt-dlp Downloader',
             icon: 'arrow.down.circle',
-            handler: () => {
-                // Focus or open the download panel tab in the left pane
+            handler: async () => {
+                // Apply the yt-dlp workspace first so the pluginPanel tab
+                // exists in the current layout. Without this, showPaneTab
+                // targets a tab that doesn't exist and silently no-ops
+                // when the user has a different workspace selected.
+                try {
+                    await ctx.workspaces.apply(WORKSPACE_ID);
+                } catch (err) {
+                    console.warn('[yt-dlp] workspaces.apply failed in open-download-panel:', err);
+                }
                 try {
                     ctx.ui.showPaneTab(PANELS.DOWNLOAD, { title: 'Downloads', pane: 'left' });
                 } catch {
-                    // Panel may not be registered yet -- best effort
+                    // Best effort — workspace apply already surfaced the panel
                 }
             },
         });
@@ -286,14 +312,21 @@ async function activate(ctx: PluginContext): Promise<void> {
 
     try {
         const r3 = ctx.commands.register('open-library-panel', {
-            title: 'Open Library Panel',
+            title: 'Open yt-dlp Library',
             icon: 'books.vertical',
-            handler: () => {
-                // Focus or open the library panel tab in the right pane
+            handler: async () => {
+                // Apply the yt-dlp workspace first so the pluginPanel tab
+                // exists in the current layout (same reasoning as the
+                // download-panel command above).
+                try {
+                    await ctx.workspaces.apply(WORKSPACE_ID);
+                } catch (err) {
+                    console.warn('[yt-dlp] workspaces.apply failed in open-library-panel:', err);
+                }
                 try {
                     ctx.ui.showPaneTab(PANELS.LIBRARY, { title: 'Library', pane: 'right' });
                 } catch {
-                    // Panel may not be registered yet -- best effort
+                    // Best effort — workspace apply already surfaced the panel
                 }
             },
         });
@@ -413,11 +446,40 @@ async function activate(ctx: PluginContext): Promise<void> {
         console.warn('[yt-dlp] getDependencyStatus() failed -- dependency state unknown:', err);
     }
 
-    // ── Step 11: First-run workspace auto-apply ─────────────────────
+    // ── Step 11: Apply workspace on activation ──────────────────────
+    // Always apply the yt-dlp workspace on activation so the user sees
+    // the download/library UI immediately. activate() runs once per
+    // 2Panez launch, so this is effectively once-per-launch. Users who
+    // prefer a different workspace can switch after activation and the
+    // plugin will not override them again until next launch.
+    //
+    // The previous first-run-only logic (applyIfFirstRun) left users
+    // stranded with no visible UI on every subsequent launch: no panels,
+    // no obvious entry point. The menubar icon, command palette, and
+    // workspace dropdown are all indirect ways to find the plugin, but
+    // auto-applying the workspace on every launch is the least surprising
+    // behavior for a flagship downloader plugin.
     try {
-        await applyIfFirstRun(ctx);
+        void ctx.feedback.toast('yt-dlp reached Step 11 (applying workspace)', { kind: 'info' });
+    } catch { /* best effort */ }
+    try {
+        await ctx.workspaces.apply(WORKSPACE_ID);
+        try {
+            void ctx.feedback.toast('yt-dlp workspace applied', { kind: 'success' });
+        } catch { /* best effort */ }
     } catch (err) {
-        console.warn('[yt-dlp] applyIfFirstRun failed:', err);
+        console.warn('[yt-dlp] workspaces.apply on activation failed:', err);
+        try {
+            void ctx.feedback.toast(
+                `yt-dlp workspace apply FAILED: ${err instanceof Error ? err.message : String(err)}`,
+                { kind: 'error' },
+            );
+        } catch { /* best effort */ }
+        // Fall back to the legacy first-run gate — if workspace is not yet
+        // registered, applyIfFirstRun is a no-op anyway.
+        try {
+            await applyIfFirstRun(ctx);
+        } catch { /* best effort */ }
     }
 
     // ── Step 12: Resume interrupted queue ────────────────────────────
