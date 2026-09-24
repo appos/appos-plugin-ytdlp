@@ -153,10 +153,21 @@ test("publish_ytdlp is only a Store seed-tool delegate", () => {
     const fakeNode = join(fakeBin, "node");
     const capturePath = join(testRoot, "node-args.txt");
     const bundlePath = join(testRoot, "existing.zip");
+    const bundleSource = join(testRoot, "bundle-source");
     mkdirSync(dirname(fakeCli), { recursive: true });
     mkdirSync(fakeBin);
+    mkdirSync(bundleSource);
     writeFileSync(fakeCli, "// fake Store seed CLI\n");
-    writeFileSync(bundlePath, "existing immutable bundle\n");
+    writeFileSync(join(bundleSource, "manifest.json"), JSON.stringify({
+      slug: "deliberately-mismatched-slug",
+      version: "9.9.9",
+    }));
+    const zipResult = spawnSync("zip", ["-q", bundlePath, "manifest.json"], {
+      cwd: bundleSource,
+      encoding: "utf8",
+    });
+    assert.equal(zipResult.status, 0, zipResult.stderr);
+    const bundleBefore = readFileSync(bundlePath);
     writeFileSync(fakeNode, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_PATH\"\n");
     chmodSync(fakeNode, 0o755);
 
@@ -184,6 +195,9 @@ test("publish_ytdlp is only a Store seed-tool delegate", () => {
       "--version",
       releaseManifest.version,
     ]);
+    assert.deepEqual(readFileSync(bundlePath), bundleBefore, "wrapper must leave Store-admitted bytes untouched");
+    assert.notEqual(releaseManifest.slug, "deliberately-mismatched-slug");
+    assert.notEqual(releaseManifest.version, "9.9.9");
   } finally {
     rmSync(testRoot, { recursive: true, force: true });
   }

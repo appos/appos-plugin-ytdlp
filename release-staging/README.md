@@ -60,6 +60,10 @@ The wrapper requires an explicit mode and existing ZIP. It supplies the
 yt-dlp slug and the current tracked manifest version, then forwards remaining
 options unchanged to `AppOS-Store/scripts/seed-ytdlp/cli.ts`:
 
+The Store operator compares that expected identity with the embedded catalog
+manifest from its single bounded in-memory ZIP read before it starts a signer
+or catalog adapter. A stale or mismatched bundle fails before mutation.
+
 ```bash
 APPOS_STORE_ROOT=/absolute/path/to/AppOS-Store \
   ./release-staging/publish_ytdlp.sh dry-run \
