@@ -266,6 +266,13 @@ esac
   }
 });
 
+test("stage_release publishes non-force output with an atomic hard link", () => {
+  const source = readFileSync(stageScript, "utf8");
+
+  assert.doesNotMatch(source, /\bmv\s+-n\b/, "mv -n has a check-then-rename race on macOS");
+  assert.match(source, /\bln\s+"\$INCOMING_ZIP"\s+"\$OUT_ZIP"/);
+});
+
 test("publish_ytdlp is only a Store seed-tool delegate", () => {
   const source = readFileSync(publishScript, "utf8");
   const executableSource = source
@@ -316,7 +323,7 @@ test("publish_ytdlp is only a Store seed-tool delegate", () => {
     });
     assert.equal(zipResult.status, 0, zipResult.stderr);
     const bundleBefore = readFileSync(bundlePath);
-    writeFileSync(fakeNode, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'v22.0.0\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > \"$CAPTURE_PATH\"\n");
+    writeFileSync(fakeNode, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'v22.6.0\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > \"$CAPTURE_PATH\"\n");
     chmodSync(fakeNode, 0o755);
 
     run(publishScript, ["dry-run", "--bundle", bundlePath], {
@@ -379,7 +386,7 @@ test("publish_ytdlp is only a Store seed-tool delegate", () => {
   }
 });
 
-test("publish_ytdlp requires python3 and Node.js 22 or newer", () => {
+test("publish_ytdlp requires python3 and Node.js 22.6 or newer", () => {
   const testRoot = mkdtempSync(join(tmpdir(), "appos-ytdlp-publish-tools-test-"));
   try {
     const fakeStore = join(testRoot, "AppOS-Store");
@@ -392,7 +399,7 @@ test("publish_ytdlp requires python3 and Node.js 22 or newer", () => {
     writeFileSync(fakeCli, "// fake Store seed CLI\n");
     writeFileSync(bundlePath, "existing bundle bytes");
     exposeCommands(fakeBin, ["dirname"]);
-    writeFileSync(fakeNode, "#!/bin/sh\nprintf 'v22.0.0\\n'\n");
+    writeFileSync(fakeNode, "#!/bin/sh\nprintf 'v22.6.0\\n'\n");
     chmodSync(fakeNode, 0o755);
 
     const missingPython = spawnSync(
@@ -420,7 +427,24 @@ test("publish_ytdlp requires python3 and Node.js 22 or newer", () => {
       },
     );
     assert.equal(oldNode.status, 2, oldNode.stderr);
-    assert.match(oldNode.stderr, /Node\.js 22 or newer is required.*found v21\.9\.0/);
+    assert.match(oldNode.stderr, /Node\.js 22\.6 or newer is required.*found v21\.9\.0/);
+
+    writeFileSync(fakeNode, "#!/bin/sh\nprintf 'v22.5.1\\n'\n");
+    chmodSync(fakeNode, 0o755);
+    const unsupportedStripTypesNode = spawnSync(
+      publishScript,
+      ["dry-run", "--bundle", bundlePath],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: { ...process.env, APPOS_STORE_ROOT: fakeStore, PATH: fakeBin },
+      },
+    );
+    assert.equal(unsupportedStripTypesNode.status, 2, unsupportedStripTypesNode.stderr);
+    assert.match(
+      unsupportedStripTypesNode.stderr,
+      /Node\.js 22\.6 or newer is required.*found v22\.5\.1/,
+    );
   } finally {
     rmSync(testRoot, { recursive: true, force: true });
   }

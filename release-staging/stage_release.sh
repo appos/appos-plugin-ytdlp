@@ -279,7 +279,7 @@ done
 if [ "$CHECK_MODE" -eq 1 ]; then
     require_tools python3 zipinfo unzip
 else
-    require_tools python3 zip zipinfo unzip shasum
+    require_tools python3 zip zipinfo unzip shasum ln
 fi
 
 # Single scratch root + single EXIT trap for every temp artifact (check
@@ -405,10 +405,10 @@ TMP_ZIP="${WORK_TMP}/space-appos-ytdlp-${VERSION}.zip"
 check_zip "$TMP_ZIP"
 
 # Final placement always crosses into an exclusive randomized file in the
-# destination directory first. That prevents predictable-name symlink attacks,
-# lets us verify the cross-filesystem copy byte-for-byte, and guarantees the
-# final mv is a same-filesystem atomic rename. In non-force mode mv -n owns the
-# last no-clobber check; a retained incoming file means another writer won.
+# destination directory first. That prevents predictable-name symlink attacks
+# and lets us verify the cross-filesystem copy byte-for-byte. Forced replacement
+# uses a same-filesystem rename; non-force publication creates the final hard link
+# atomically, so a concurrent writer cannot be overwritten.
 place_zip() {
     INCOMING_ZIP="$(mktemp "${OUTPUT_DIR}/.space-appos-ytdlp-${VERSION}.incoming.XXXXXX")" \
         || fail 2 "unable to create exclusive placement temp in ${OUTPUT_DIR}"
@@ -435,9 +435,10 @@ place_zip() {
         mv -f -- "$INCOMING_ZIP" "$OUT_ZIP" \
             || fail 2 "unable to atomically place zip at ${OUT_ZIP}"
     else
-        mv -n -- "$INCOMING_ZIP" "$OUT_ZIP" \
-            || fail 2 "unable to atomically place zip at ${OUT_ZIP}"
-        if [ -e "$INCOMING_ZIP" ] || [ -L "$INCOMING_ZIP" ]; then
+        if ln "$INCOMING_ZIP" "$OUT_ZIP" 2>/dev/null; then
+            rm -f -- "$INCOMING_ZIP" \
+                || fail 2 "unable to remove placement temp after publishing ${OUT_ZIP}"
+        else
             fail 8 "refusing to overwrite ${OUT_ZIP} — a concurrent staging run placed it first (pass --force to allow)"
         fi
     fi

@@ -77,23 +77,35 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 2
 fi
 if ! command -v node >/dev/null 2>&1; then
-    printf 'FATAL: Node.js 22 or newer is required to run the Store seed operator\n' >&2
+    printf 'FATAL: Node.js 22.6 or newer is required to run the Store seed operator\n' >&2
     exit 2
 fi
 if ! NODE_VERSION="$(node --version 2>/dev/null)"; then
-    printf 'FATAL: unable to determine Node.js version; Node.js 22 or newer is required\n' >&2
+    printf 'FATAL: unable to determine Node.js version; Node.js 22.6 or newer is required\n' >&2
     exit 2
 fi
-NODE_MAJOR="${NODE_VERSION#v}"
-NODE_MAJOR="${NODE_MAJOR%%.*}"
+NODE_SEMVER="${NODE_VERSION#v}"
+NODE_MAJOR="${NODE_SEMVER%%.*}"
+NODE_MINOR_AND_REST="${NODE_SEMVER#*.}"
+if [ "$NODE_MINOR_AND_REST" = "$NODE_SEMVER" ]; then
+    printf 'FATAL: Node.js 22.6 or newer is required; found %s\n' "$NODE_VERSION" >&2
+    exit 2
+fi
+NODE_MINOR="${NODE_MINOR_AND_REST%%.*}"
 case "$NODE_MAJOR" in
     ''|*[!0-9]*)
-        printf 'FATAL: Node.js 22 or newer is required; found %s\n' "$NODE_VERSION" >&2
+        printf 'FATAL: Node.js 22.6 or newer is required; found %s\n' "$NODE_VERSION" >&2
         exit 2
         ;;
 esac
-if [ "$NODE_MAJOR" -lt 22 ]; then
-    printf 'FATAL: Node.js 22 or newer is required; found %s\n' "$NODE_VERSION" >&2
+case "$NODE_MINOR" in
+    ''|*[!0-9]*)
+        printf 'FATAL: Node.js 22.6 or newer is required; found %s\n' "$NODE_VERSION" >&2
+        exit 2
+        ;;
+esac
+if [ "$NODE_MAJOR" -lt 22 ] || { [ "$NODE_MAJOR" -eq 22 ] && [ "$NODE_MINOR" -lt 6 ]; }; then
+    printf 'FATAL: Node.js 22.6 or newer is required; found %s\n' "$NODE_VERSION" >&2
     exit 2
 fi
 
