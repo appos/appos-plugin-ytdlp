@@ -44,6 +44,18 @@ fi
 BUNDLE_ZIP="$2"
 shift 2
 
+# The wrapper owns these identity fields. Allowing a second occurrence through
+# to the Store CLI would let its argument parser replace the values validated
+# here, so reject both supported option spellings before any delegation.
+for forwarded_arg in "$@"; do
+    case "$forwarded_arg" in
+        --bundle|--bundle=*|--slug|--slug=*|--version|--version=*)
+            printf 'FATAL: reserved identity option may not be forwarded: %s\n' "$forwarded_arg" >&2
+            exit 1
+            ;;
+    esac
+done
+
 if [ ! -f "$BUNDLE_ZIP" ]; then
     printf 'FATAL: bundle zip not found: %s\n' "$BUNDLE_ZIP" >&2
     exit 2
@@ -60,8 +72,28 @@ if [ ! -f "${APPOS_STORE_ROOT}/${STORE_CLI}" ]; then
     printf 'FATAL: Store seed operator not found: %s\n' "${APPOS_STORE_ROOT}/${STORE_CLI}" >&2
     exit 2
 fi
+if ! command -v python3 >/dev/null 2>&1; then
+    printf 'FATAL: python3 is required to read the release manifest\n' >&2
+    exit 2
+fi
 if ! command -v node >/dev/null 2>&1; then
     printf 'FATAL: Node.js 22 or newer is required to run the Store seed operator\n' >&2
+    exit 2
+fi
+if ! NODE_VERSION="$(node --version 2>/dev/null)"; then
+    printf 'FATAL: unable to determine Node.js version; Node.js 22 or newer is required\n' >&2
+    exit 2
+fi
+NODE_MAJOR="${NODE_VERSION#v}"
+NODE_MAJOR="${NODE_MAJOR%%.*}"
+case "$NODE_MAJOR" in
+    ''|*[!0-9]*)
+        printf 'FATAL: Node.js 22 or newer is required; found %s\n' "$NODE_VERSION" >&2
+        exit 2
+        ;;
+esac
+if [ "$NODE_MAJOR" -lt 22 ]; then
+    printf 'FATAL: Node.js 22 or newer is required; found %s\n' "$NODE_VERSION" >&2
     exit 2
 fi
 

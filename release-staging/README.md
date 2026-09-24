@@ -56,9 +56,10 @@ SOURCE_DATE_EPOCH=1704067200 \
 
 ## Store-owned seed flow
 
-The wrapper requires an explicit mode and existing ZIP. It supplies the
-yt-dlp slug and the current tracked manifest version, then forwards remaining
-options unchanged to `AppOS-Store/scripts/seed-ytdlp/cli.ts`:
+The wrapper requires an explicit mode, an existing ZIP, Python 3, and Node.js
+22 or newer. It supplies the yt-dlp slug and current tracked manifest version,
+rejects forwarded `--bundle`, `--slug`, or `--version` overrides, then passes
+the remaining Store options to `AppOS-Store/scripts/seed-ytdlp/cli.ts`:
 
 The Store operator compares that expected identity with the embedded catalog
 manifest from its single bounded in-memory ZIP read before it starts a signer

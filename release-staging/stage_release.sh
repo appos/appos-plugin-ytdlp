@@ -126,7 +126,7 @@ fail() {
 
 require_tools() {
     local tool
-    for tool in python3 zip zipinfo unzip shasum; do
+    for tool in "$@"; do
         command -v "$tool" >/dev/null 2>&1 \
             || fail 2 "required tool not found: $tool"
     done
@@ -245,6 +245,7 @@ check_zip() {
 # ---------------------------------------------------------------------------
 OUTPUT_DIR="$SCRIPT_DIR"
 FORCE=0
+CHECK_MODE=0
 CHECK_ZIP_PATH=""
 
 while [ $# -gt 0 ]; do
@@ -260,6 +261,8 @@ while [ $# -gt 0 ]; do
             ;;
         --check-zip)
             [ $# -ge 2 ] || fail 1 "--check-zip requires a zip path argument"
+            [ -n "$2" ] || fail 1 "--check-zip requires a non-empty zip path argument"
+            CHECK_MODE=1
             CHECK_ZIP_PATH="$2"
             shift 2
             ;;
@@ -273,16 +276,29 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-require_tools
+if [ "$CHECK_MODE" -eq 1 ]; then
+    require_tools python3 zipinfo unzip
+else
+    require_tools python3 zip zipinfo unzip shasum
+fi
 
 # Single scratch root + single EXIT trap for every temp artifact (check
 # extraction dirs, staging tree, pre-placement zip).
 WORK_TMP="$(mktemp -d "${TMPDIR:-/tmp}/stage-release.XXXXXX")" \
     || fail 2 "mktemp failed"
-trap 'rm -rf "$WORK_TMP"' EXIT
+INCOMING_ZIP=""
+# Invoked indirectly by the EXIT trap below.
+# shellcheck disable=SC2329
+cleanup() {
+    if [ -n "$INCOMING_ZIP" ]; then
+        rm -f -- "$INCOMING_ZIP"
+    fi
+    rm -rf -- "$WORK_TMP"
+}
+trap cleanup EXIT
 
 # --check-zip mode: checks only, no staging, no writes.
-if [ -n "$CHECK_ZIP_PATH" ]; then
+if [ "$CHECK_MODE" -eq 1 ]; then
     check_zip "$CHECK_ZIP_PATH"
     exit 0
 fi
@@ -306,8 +322,11 @@ if [ "$VERSION" != "$CATALOG_VERSION" ]; then
     fail 3 "version mismatch: plugin.json=${VERSION} release-staging/manifest.json=${CATALOG_VERSION} — update both before staging"
 fi
 
+mkdir -p "$OUTPUT_DIR" || fail 2 "unable to create output dir ${OUTPUT_DIR}"
+OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd -P)" \
+    || fail 2 "unable to resolve output dir ${OUTPUT_DIR}"
 OUT_ZIP="${OUTPUT_DIR}/space-appos-ytdlp-${VERSION}.zip"
-if [ -e "$OUT_ZIP" ] && [ "$FORCE" -ne 1 ]; then
+if { [ -e "$OUT_ZIP" ] || [ -L "$OUT_ZIP" ]; } && [ "$FORCE" -ne 1 ]; then
     fail 8 "refusing to overwrite existing ${OUT_ZIP} (live artifacts are published evidence) — pass --force to allow, or --output-dir to write elsewhere"
 fi
 
@@ -385,35 +404,44 @@ TMP_ZIP="${WORK_TMP}/space-appos-ytdlp-${VERSION}.zip"
 # Self-check BEFORE the zip lands anywhere a publish flow could pick it up.
 check_zip "$TMP_ZIP"
 
-mkdir -p "$OUTPUT_DIR" || fail 2 "unable to create output dir ${OUTPUT_DIR}"
-# Final placement must be atomic AND no-clobber (unless --force): two runs for
-# the same new version can both pass the early [ -e ] check, and a plain mv
-# would let the later run silently replace the first artifact. link(2) fails
-# with EEXIST if a concurrent run won the race; the cross-device fallback
-# stages a private copy next to the target first so the final link is still
-# atomic on the target filesystem.
+# Final placement always crosses into an exclusive randomized file in the
+# destination directory first. That prevents predictable-name symlink attacks,
+# lets us verify the cross-filesystem copy byte-for-byte, and guarantees the
+# final mv is a same-filesystem atomic rename. In non-force mode mv -n owns the
+# last no-clobber check; a retained incoming file means another writer won.
 place_zip() {
+    INCOMING_ZIP="$(mktemp "${OUTPUT_DIR}/.space-appos-ytdlp-${VERSION}.incoming.XXXXXX")" \
+        || fail 2 "unable to create exclusive placement temp in ${OUTPUT_DIR}"
+    if [ -L "$INCOMING_ZIP" ] || [ ! -f "$INCOMING_ZIP" ]; then
+        fail 2 "unsafe placement temp: ${INCOMING_ZIP}"
+    fi
+
+    cp "$TMP_ZIP" "$INCOMING_ZIP" \
+        || fail 2 "unable to copy zip into destination filesystem"
+    if [ -L "$INCOMING_ZIP" ] || [ ! -f "$INCOMING_ZIP" ]; then
+        fail 2 "unsafe placement temp after copy: ${INCOMING_ZIP}"
+    fi
+
+    local source_sha incoming_sha
+    source_sha="$(shasum -a 256 "$TMP_ZIP" | awk '{print $1}')" \
+        || fail 2 "unable to checksum source zip before placement"
+    incoming_sha="$(shasum -a 256 "$INCOMING_ZIP" | awk '{print $1}')" \
+        || fail 2 "unable to checksum destination copy before placement"
+    if [ "$source_sha" != "$incoming_sha" ]; then
+        fail 2 "destination copy verification failed"
+    fi
+
     if [ "$FORCE" -eq 1 ]; then
-        mv -f "$TMP_ZIP" "$OUT_ZIP" || fail 2 "unable to place zip at ${OUT_ZIP}"
-        return 0
+        mv -f -- "$INCOMING_ZIP" "$OUT_ZIP" \
+            || fail 2 "unable to atomically place zip at ${OUT_ZIP}"
+    else
+        mv -n -- "$INCOMING_ZIP" "$OUT_ZIP" \
+            || fail 2 "unable to atomically place zip at ${OUT_ZIP}"
+        if [ -e "$INCOMING_ZIP" ] || [ -L "$INCOMING_ZIP" ]; then
+            fail 8 "refusing to overwrite ${OUT_ZIP} — a concurrent staging run placed it first (pass --force to allow)"
+        fi
     fi
-    if ln "$TMP_ZIP" "$OUT_ZIP" 2>/dev/null; then
-        rm -f "$TMP_ZIP"
-        return 0
-    fi
-    if [ -e "$OUT_ZIP" ]; then
-        fail 8 "refusing to overwrite ${OUT_ZIP} — a concurrent staging run placed it first (pass --force to allow)"
-    fi
-    # link failed but target absent → cross-device (EXDEV): copy to a private
-    # name on the target fs, then link atomically.
-    local incoming="${OUT_ZIP}.incoming.$$"
-    cp "$TMP_ZIP" "$incoming" || fail 2 "unable to place zip at ${OUT_ZIP}"
-    if ln "$incoming" "$OUT_ZIP" 2>/dev/null; then
-        rm -f "$incoming" "$TMP_ZIP"
-        return 0
-    fi
-    rm -f "$incoming"
-    fail 8 "refusing to overwrite ${OUT_ZIP} — a concurrent staging run placed it first (pass --force to allow)"
+    INCOMING_ZIP=""
 }
 place_zip
 

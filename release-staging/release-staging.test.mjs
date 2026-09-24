@@ -1,12 +1,18 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+  accessSync,
   chmodSync,
+  constants,
+  existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
+  readdirSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -70,6 +76,25 @@ function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+function commandPath(name) {
+  for (const directory of (process.env.PATH ?? "").split(":")) {
+    const candidate = join(directory, name);
+    try {
+      accessSync(candidate, constants.X_OK);
+      return candidate;
+    } catch {
+      // Keep searching PATH for an executable command.
+    }
+  }
+  throw new Error(`required test command not found on PATH: ${name}`);
+}
+
+function exposeCommands(directory, names) {
+  for (const name of names) {
+    symlinkSync(commandPath(name), join(directory, name));
+  }
+}
+
 test("stage_release produces byte-identical Desktop-parity bundles", { timeout: 120_000 }, () => {
   const testRoot = mkdtempSync(join(tmpdir(), "appos-ytdlp-stage-test-"));
   try {
@@ -113,6 +138,129 @@ test("stage_release produces byte-identical Desktop-parity bundles", { timeout: 
     assert.deepEqual(runs[0].bytes, runs[1].bytes);
     assert.equal(runs[0].digest, runs[1].digest);
     process.stdout.write(`SOURCE_DATE_EPOCH=${sourceDateEpoch}\nsha256=${runs[0].digest}\n`);
+  } finally {
+    rmSync(testRoot, { recursive: true, force: true });
+  }
+});
+
+test("stage_release rejects an empty check path without entering staging mode", () => {
+  const testRoot = mkdtempSync(join(tmpdir(), "appos-ytdlp-empty-check-test-"));
+  try {
+    const outputRoot = join(testRoot, "output");
+    mkdirSync(outputRoot);
+    const result = spawnSync(
+      stageScript,
+      ["--check-zip", "", "--force", "--output-dir", outputRoot],
+      { cwd: repoRoot, encoding: "utf8" },
+    );
+
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /--check-zip requires a non-empty zip path argument/);
+    assert.deepEqual(readdirSync(outputRoot), [], "empty check mode must not stage an artifact");
+  } finally {
+    rmSync(testRoot, { recursive: true, force: true });
+  }
+});
+
+test("check mode does not require staging-only zip or checksum tools", { timeout: 120_000 }, () => {
+  const testRoot = mkdtempSync(join(tmpdir(), "appos-ytdlp-check-tools-test-"));
+  try {
+    const outputRoot = join(testRoot, "output");
+    const toolBin = join(testRoot, "bin");
+    mkdirSync(outputRoot);
+    mkdirSync(toolBin);
+    run(stageScript, ["--output-dir", outputRoot]);
+
+    const version = JSON.parse(readFileSync(join(repoRoot, "plugin.json"), "utf8")).version;
+    const zipPath = join(outputRoot, `space-appos-ytdlp-${version}.zip`);
+    exposeCommands(toolBin, [
+      "awk",
+      "dirname",
+      "grep",
+      "mktemp",
+      "python3",
+      "rm",
+      "unzip",
+      "zipinfo",
+    ]);
+
+    const result = spawnSync(stageScript, ["--check-zip", zipPath], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: { ...process.env, PATH: toolBin },
+    });
+    assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+    assert.match(result.stdout, /SELF-CHECK PASS:/);
+    assert.equal(existsSync(join(toolBin, "zip")), false);
+    assert.equal(existsSync(join(toolBin, "shasum")), false);
+  } finally {
+    rmSync(testRoot, { recursive: true, force: true });
+  }
+});
+
+test("stage_release verifies and cleans a randomized destination-local copy", { timeout: 120_000 }, () => {
+  const testRoot = mkdtempSync(join(tmpdir(), "appos-ytdlp-placement-test-"));
+  try {
+    const outputRoot = join(testRoot, "output");
+    const fakeBin = join(testRoot, "bin");
+    const capturePath = join(testRoot, "incoming-path.txt");
+    const fakeCp = join(fakeBin, "cp");
+    mkdirSync(outputRoot);
+    mkdirSync(fakeBin);
+    const physicalOutputRoot = realpathSync(outputRoot);
+    writeFileSync(fakeCp, `#!/bin/bash
+/bin/cp "$@" || exit $?
+case "$2" in
+  "$PLACEMENT_OUTPUT"/.space-appos-ytdlp-*.incoming.*)
+    printf '%s\n' "$2" > "$PLACEMENT_CAPTURE"
+    if [ "\${CORRUPT_PLACEMENT:-0}" = "1" ]; then
+      printf 'corrupt' >> "$2"
+    fi
+    ;;
+esac
+`);
+    chmodSync(fakeCp, 0o755);
+
+    const corruptResult = spawnSync(stageScript, ["--output-dir", outputRoot], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CORRUPT_PLACEMENT: "1",
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        PLACEMENT_CAPTURE: capturePath,
+        PLACEMENT_OUTPUT: physicalOutputRoot,
+      },
+    });
+    assert.equal(corruptResult.status, 2, `${corruptResult.stdout}\n${corruptResult.stderr}`);
+    assert.match(corruptResult.stderr, /destination copy verification failed/);
+
+    const incomingPath = readFileSync(capturePath, "utf8").trim();
+    assert.equal(dirname(incomingPath), physicalOutputRoot);
+    assert.match(incomingPath, /\.space-appos-ytdlp-.*\.incoming\.[A-Za-z0-9]+$/);
+    assert.equal(existsSync(incomingPath), false, "failed placement temp must be cleaned");
+
+    const version = JSON.parse(readFileSync(join(repoRoot, "plugin.json"), "utf8")).version;
+    const outputZip = join(outputRoot, `space-appos-ytdlp-${version}.zip`);
+    assert.equal(existsSync(outputZip), false, "unverified bytes must never be published");
+
+    const sentinel = join(testRoot, "sentinel.txt");
+    writeFileSync(sentinel, "sentinel");
+    symlinkSync(sentinel, outputZip);
+    const successResult = spawnSync(stageScript, ["--output-dir", outputRoot, "--force"], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+        PLACEMENT_CAPTURE: capturePath,
+        PLACEMENT_OUTPUT: physicalOutputRoot,
+      },
+    });
+    assert.equal(successResult.status, 0, `${successResult.stdout}\n${successResult.stderr}`);
+    assert.equal(lstatSync(outputZip).isSymbolicLink(), false, "force must replace the link itself");
+    assert.equal(readFileSync(sentinel, "utf8"), "sentinel", "placement must not follow target links");
+    assert.equal(existsSync(readFileSync(capturePath, "utf8").trim()), false);
   } finally {
     rmSync(testRoot, { recursive: true, force: true });
   }
@@ -168,7 +316,7 @@ test("publish_ytdlp is only a Store seed-tool delegate", () => {
     });
     assert.equal(zipResult.status, 0, zipResult.stderr);
     const bundleBefore = readFileSync(bundlePath);
-    writeFileSync(fakeNode, "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CAPTURE_PATH\"\n");
+    writeFileSync(fakeNode, "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf 'v22.0.0\\n'; exit 0; fi\nprintf '%s\\n' \"$@\" > \"$CAPTURE_PATH\"\n");
     chmodSync(fakeNode, 0o755);
 
     run(publishScript, ["dry-run", "--bundle", bundlePath], {
@@ -198,6 +346,81 @@ test("publish_ytdlp is only a Store seed-tool delegate", () => {
     assert.deepEqual(readFileSync(bundlePath), bundleBefore, "wrapper must leave Store-admitted bytes untouched");
     assert.notEqual(releaseManifest.slug, "deliberately-mismatched-slug");
     assert.notEqual(releaseManifest.version, "9.9.9");
+
+    for (const forwarded of [
+      ["--bundle", join(testRoot, "override.zip")],
+      [`--bundle=${join(testRoot, "override.zip")}`],
+      ["--slug", "override-slug"],
+      ["--slug=override-slug"],
+      ["--version", "9.9.9"],
+      ["--version=9.9.9"],
+    ]) {
+      rmSync(capturePath, { force: true });
+      const result = spawnSync(
+        publishScript,
+        ["dry-run", "--bundle", bundlePath, ...forwarded],
+        {
+          cwd: repoRoot,
+          encoding: "utf8",
+          env: {
+            ...process.env,
+            APPOS_STORE_ROOT: fakeStore,
+            CAPTURE_PATH: capturePath,
+            PATH: `${fakeBin}:${process.env.PATH ?? ""}`,
+          },
+        },
+      );
+      assert.equal(result.status, 1, `${forwarded.join(" ")}\n${result.stdout}\n${result.stderr}`);
+      assert.match(result.stderr, /reserved identity option/);
+      assert.equal(existsSync(capturePath), false, "rejected options must never reach Store CLI");
+    }
+  } finally {
+    rmSync(testRoot, { recursive: true, force: true });
+  }
+});
+
+test("publish_ytdlp requires python3 and Node.js 22 or newer", () => {
+  const testRoot = mkdtempSync(join(tmpdir(), "appos-ytdlp-publish-tools-test-"));
+  try {
+    const fakeStore = join(testRoot, "AppOS-Store");
+    const fakeBin = join(testRoot, "bin");
+    const fakeCli = join(fakeStore, "scripts", "seed-ytdlp", "cli.ts");
+    const fakeNode = join(fakeBin, "node");
+    const bundlePath = join(testRoot, "existing.zip");
+    mkdirSync(dirname(fakeCli), { recursive: true });
+    mkdirSync(fakeBin);
+    writeFileSync(fakeCli, "// fake Store seed CLI\n");
+    writeFileSync(bundlePath, "existing bundle bytes");
+    exposeCommands(fakeBin, ["dirname"]);
+    writeFileSync(fakeNode, "#!/bin/sh\nprintf 'v22.0.0\\n'\n");
+    chmodSync(fakeNode, 0o755);
+
+    const missingPython = spawnSync(
+      publishScript,
+      ["dry-run", "--bundle", bundlePath],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: { ...process.env, APPOS_STORE_ROOT: fakeStore, PATH: fakeBin },
+      },
+    );
+    assert.equal(missingPython.status, 2, missingPython.stderr);
+    assert.match(missingPython.stderr, /python3 is required/);
+
+    symlinkSync(commandPath("python3"), join(fakeBin, "python3"));
+    writeFileSync(fakeNode, "#!/bin/sh\nprintf 'v21.9.0\\n'\n");
+    chmodSync(fakeNode, 0o755);
+    const oldNode = spawnSync(
+      publishScript,
+      ["dry-run", "--bundle", bundlePath],
+      {
+        cwd: repoRoot,
+        encoding: "utf8",
+        env: { ...process.env, APPOS_STORE_ROOT: fakeStore, PATH: fakeBin },
+      },
+    );
+    assert.equal(oldNode.status, 2, oldNode.stderr);
+    assert.match(oldNode.stderr, /Node\.js 22 or newer is required.*found v21\.9\.0/);
   } finally {
     rmSync(testRoot, { recursive: true, force: true });
   }
