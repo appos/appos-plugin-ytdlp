@@ -1,0 +1,81 @@
+#!/bin/bash
+# publish_ytdlp.sh — delegate an existing yt-dlp release bundle to the
+# Store-owned seed operator. This wrapper owns no credentials, signing, HTTP,
+# catalog state, or recovery logic.
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+
+usage() {
+    cat <<'EOF'
+Usage:
+  ./release-staging/publish_ytdlp.sh <dry-run|preflight|apply> --bundle <existing.zip> [Store seed options]
+
+The bundle must already exist. Build and stage it separately, then pass that
+exact immutable ZIP to this delegate.
+
+Set APPOS_STORE_ROOT when the AppOS-Store checkout is not the sibling
+../AppOS-Store directory. The Store seed operator owns signing, credentials,
+catalog access, claim recovery, and public verification.
+EOF
+}
+
+MODE="${1:-}"
+case "$MODE" in
+    dry-run|preflight|apply)
+        shift
+        ;;
+    -h|--help)
+        usage
+        exit 0
+        ;;
+    *)
+        usage >&2
+        exit 1
+        ;;
+esac
+
+if [ "${1:-}" != "--bundle" ] || [ -z "${2:-}" ]; then
+    printf 'FATAL: expected --bundle <existing.zip> immediately after mode\n' >&2
+    usage >&2
+    exit 1
+fi
+BUNDLE_ZIP="$2"
+shift 2
+
+if [ ! -f "$BUNDLE_ZIP" ]; then
+    printf 'FATAL: bundle zip not found: %s\n' "$BUNDLE_ZIP" >&2
+    exit 2
+fi
+
+STORE_ROOT_INPUT="${APPOS_STORE_ROOT:-${REPO_ROOT}/../AppOS-Store}"
+if [ ! -d "$STORE_ROOT_INPUT" ]; then
+    printf 'FATAL: AppOS-Store checkout not found: %s (set APPOS_STORE_ROOT)\n' "$STORE_ROOT_INPUT" >&2
+    exit 2
+fi
+APPOS_STORE_ROOT="$(cd "$STORE_ROOT_INPUT" && pwd -P)"
+STORE_CLI="scripts/seed-ytdlp/cli.ts"
+if [ ! -f "${APPOS_STORE_ROOT}/${STORE_CLI}" ]; then
+    printf 'FATAL: Store seed operator not found: %s\n' "${APPOS_STORE_ROOT}/${STORE_CLI}" >&2
+    exit 2
+fi
+if ! command -v node >/dev/null 2>&1; then
+    printf 'FATAL: Node.js 22 or newer is required to run the Store seed operator\n' >&2
+    exit 2
+fi
+
+CATALOG_MANIFEST="${SCRIPT_DIR}/manifest.json"
+SLUG="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["slug"])' "$CATALOG_MANIFEST")"
+VERSION="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$CATALOG_MANIFEST")"
+if [ -z "$SLUG" ] || [ -z "$VERSION" ]; then
+    printf 'FATAL: could not read slug/version from %s\n' "$CATALOG_MANIFEST" >&2
+    exit 2
+fi
+
+exec node --experimental-strip-types "${APPOS_STORE_ROOT}/${STORE_CLI}" \
+    "$MODE" \
+    --bundle "$BUNDLE_ZIP" \
+    --slug "$SLUG" \
+    --version "$VERSION" \
+    "$@"
