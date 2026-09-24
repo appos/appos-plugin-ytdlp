@@ -19,5 +19,6 @@
     "dependencies": {
         "@appos.space/plugin-utils": "file:../plugin-sdk/packages/plugin-utils",
         "@appos.space/view-builders": "file:../plugin-sdk/packages/view-builders"
-    }
+    },
+    "type": "module"
 }
