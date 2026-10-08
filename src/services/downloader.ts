@@ -145,7 +145,16 @@ let queuePaused = false;
  * Currently active download. `abortRequested` is the cancel signal.
  * Null when no download is running.
  */
-let active: { id: string; abortRequested: boolean } | null = null;
+interface ActiveAttempt {
+    id: string;
+    abortRequested: boolean;
+    entry: QueueEntry;
+    request: QueueRequestSnapshot;
+    generation: number;
+}
+let active: ActiveAttempt | null = null;
+let generation = 0;
+let admissionAllowed: () => boolean = () => false;
 
 /** Whether `runLoop` is currently executing (re-entrancy guard). */
 let loopRunning = false;
@@ -220,11 +229,25 @@ function safeThrottle<A extends unknown[]>(
  *
  * @param pluginCtx - The plugin context provided by the host.
  */
-export function initDownloader(pluginCtx: PluginContext): void {
+export function initDownloader(pluginCtx: PluginContext, isReady: () => boolean = () => true): void {
+    stopDownloader();
     ctx = pluginCtx;
+    admissionAllowed = isReady;
     downloadPanelOpen = false;
     queuePaused = false;
     active = null;
+    loopRunning = false;
+}
+
+/** Stop admission and invalidate pending attempts before activation cleanup. */
+export function stopDownloader(): void {
+    generation++;
+    if (active) active.abortRequested = true;
+    ctx = null;
+    admissionAllowed = () => false;
+    active = null;
+    queuePaused = true;
+    downloadPanelOpen = false;
     loopRunning = false;
 }
 
@@ -275,16 +298,27 @@ export function setQueuePaused(paused: boolean): void {
 export async function enqueueAndProcess(
     urlOrList: string | string[],
     opts: EnqueueOptions,
+    isCurrent: () => boolean = () => true,
 ): Promise<string[]> {
     if (!ctx) {
         console.error('[yt-dlp] enqueueAndProcess called before initDownloader');
         return [];
     }
 
+    const localCtx = ctx;
+    const admittedGeneration = generation;
+    const canAdmit = () => ctx === localCtx && generation === admittedGeneration && admissionAllowed() && isCurrent();
+    if (!canAdmit()) return [];
+    const showToast = (message: string, options: { kind: 'error' | 'warning' }): void => {
+        void localCtx.feedback.toast(message, options).catch(() => {
+            console.warn('[yt-dlp] Admission feedback delivery failed.');
+        });
+    };
+
     // Step 1: Validate output directory
     const dirResult = validateOutputDir(opts.outputDir);
     if (!dirResult.ok) {
-        ctx.feedback.toast(
+        showToast(
             'Output directory is not set \u2014 check plugin settings',
             { kind: 'error' },
         );
@@ -293,17 +327,18 @@ export async function enqueueAndProcess(
 
     let resolvedDir: string;
     try {
-        resolvedDir = await ensureOutputDir(ctx, dirResult.resolved);
+        resolvedDir = await ensureOutputDir(localCtx, dirResult.resolved);
+        if (!canAdmit()) return [];
     } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
-        ctx.feedback.toast(msg, { kind: 'error' });
+        showToast(msg, { kind: 'error' });
         return [];
     }
 
     // Step 2: Validate filename template
     const templateResult = sanitizeFilenameTemplate(opts.filenameTemplate);
     if (!templateResult.ok) {
-        ctx.feedback.toast(
+        showToast(
             `Invalid filename template: ${templateResult.reason}`,
             { kind: 'error' },
         );
@@ -313,7 +348,7 @@ export async function enqueueAndProcess(
     // Step 3: Sanitize advanced args
     const argsResult = sanitizeYtDlpArgs(opts.advancedArgs ?? []);
     if (!argsResult.ok) {
-        ctx.feedback.toast(
+        showToast(
             `Blocked flags in advanced options: ${argsResult.rejected.join(', ')}`,
             { kind: 'error' },
         );
@@ -337,9 +372,10 @@ export async function enqueueAndProcess(
     const enqueuedIds: string[] = [];
 
     for (const url of urls) {
+        if (!canAdmit()) return enqueuedIds;
         const urlResult = isValidMediaUrl(url);
         if (!urlResult.ok) {
-            ctx.feedback.toast(
+            showToast(
                 `Skipped invalid URL: ${urlResult.reason}`,
                 { kind: 'warning' },
             );
@@ -387,8 +423,10 @@ export async function enqueueAndProcess(
  * @param id - The queue entry ID to cancel.
  */
 export async function cancelDownload(id: string): Promise<void> {
-    // Active download — set abort flag
-    if (active && active.id === id) {
+    const entry = state.getQueue().find((e) => e.id === id);
+    if (!entry || ['complete', 'failed', 'cancelled'].includes(entry.status)) return;
+    // Cancel only the authoritative request, including its metadata-finalization window.
+    if (active && active.id === id && active.entry === entry && active.request === entry.request && active.generation === generation) {
         active.abortRequested = true;
         state.updateQueueEntry(id, { status: 'cancelled' });
         state.broadcastToWebPanels({
@@ -401,10 +439,6 @@ export async function cancelDownload(id: string): Promise<void> {
     }
 
     // Queued entry — remove immediately
-    const queue = state.getQueue();
-    const entry = queue.find((e) => e.id === id);
-    if (!entry) return;
-
     // Only cancel entries that are still in-progress. Terminal states
     // (complete, failed, cancelled) must not be corrupted by late cancel events.
     if (entry.status === 'queued') {
@@ -449,7 +483,7 @@ export function retryDownload(id: string): void {
     // Refuse retry if this is the currently active download — the abort
     // is still in flight and runOne will overwrite state at the attempt
     // boundary. Wait until the entry is no longer active.
-    if (active && active.id === id) return;
+    if (active && active.id === id && active.entry === entry && active.request === entry.request && active.generation === generation) return;
 
     state.updateQueueEntry(id, {
         status: 'queued',
@@ -491,8 +525,8 @@ export async function resumeInterruptedQueue(): Promise<void> {
  * assuming timers exist in JSC.
  */
 export function processQueue(): void {
-    if (loopRunning || active !== null) return;
-    void runLoop();
+    if (loopRunning || active !== null || !admissionAllowed()) return;
+    void runLoop().catch(() => { console.warn('[yt-dlp] Queue processing failed.'); });
 }
 
 // ── Build yt-dlp args ─────────────────────────────────────────────────
@@ -705,13 +739,39 @@ function parseProgress(line: string): {
  * Reads EVERYTHING from `entry.request` — never references current settings.
  * This ensures resume-after-restart is deterministic.
  */
-async function runOne(entry: QueueEntry): Promise<void> {
+async function runOne(entry: QueueEntry, attempt: ActiveAttempt): Promise<void> {
     if (!ctx) return;
-
-    const req = entry.request;
+    const localCtx = ctx;
+    const req = attempt.request;
+    const ownsEntry = () => ctx === localCtx && generation === attempt.generation && active === attempt &&
+        attempt.id === entry.id && attempt.entry === entry && entry.request === req &&
+        state.getQueue().find((candidate) => candidate.id === entry.id) === entry;
+    const canWrite = () => ownsEntry() && !attempt.abortRequested &&
+        ['queued', 'downloading', 'extracting'].includes(entry.status);
+    const updateEntry = (patch: Partial<QueueEntry>, libraryEntry?: LibraryEntry): void => {
+        if (!canWrite()) return;
+        state.updateQueueEntry(entry.id, patch);
+        if (libraryEntry) state.addToLibrary(libraryEntry);
+        if (patch.status !== 'complete' && patch.status !== 'failed') return;
+        const complete = patch.status === 'complete';
+        // Delivery is independent of the committed result and never enters the download retry loop.
+        try {
+            const notifications = (localCtx as unknown as { notifications: {
+                emit(input: { category: string; title: string; body: string; level: 'info' | 'warning'; threadIdentifier: string }): Promise<unknown>;
+            } }).notifications;
+            void notifications.emit({
+                category: complete ? 'download.complete' : 'download.failed',
+                title: complete ? 'Download complete' : 'Download failed',
+                body: complete ? 'Download finished successfully.' : 'Download could not be completed.',
+                level: complete ? 'info' : 'warning',
+                threadIdentifier: 'space.appos.ytdlp.downloads',
+            }).catch(() => { console.warn('[yt-dlp] Terminal notification delivery failed.'); });
+        } catch { console.warn('[yt-dlp] Terminal notification delivery failed.'); }
+    };
+    if (!canWrite()) return;
 
     // Transition to downloading
-    state.updateQueueEntry(entry.id, {
+    updateEntry({
         status: 'downloading',
         attempt: 1,
     });
@@ -730,7 +790,7 @@ async function runOne(entry: QueueEntry): Promise<void> {
     const templateCheck = sanitizeFilenameTemplate(req.filenameTemplate);
     if (!templateCheck.ok) {
         const errorMessage = `Invalid cached filename template: ${templateCheck.reason}`;
-        state.updateQueueEntry(entry.id, { status: 'failed', errorMessage });
+        updateEntry({ status: 'failed', errorMessage });
         state.broadcastToWebPanels({ v: 1, type: 'download-status', id: entry.id, status: 'failed', errorMessage });
         return;
     }
@@ -739,7 +799,7 @@ async function runOne(entry: QueueEntry): Promise<void> {
         const reSanitized = sanitizeYtDlpArgs(req.advancedArgs);
         if (!reSanitized.ok) {
             const errorMessage = `Blocked flags in cached request: ${reSanitized.rejected.join(', ')}`;
-            state.updateQueueEntry(entry.id, { status: 'failed', errorMessage });
+            updateEntry({ status: 'failed', errorMessage });
             state.broadcastToWebPanels({ v: 1, type: 'download-status', id: entry.id, status: 'failed', errorMessage });
             return;
         }
@@ -771,6 +831,7 @@ async function runOne(entry: QueueEntry): Promise<void> {
     // prevent stale trailing callbacks after terminal state transitions.
     const progressThrottle = safeThrottle(
         (percent: number, speed: string | null, eta: string | null, attempt: number, maxAttempts: number) => {
+            if (!canWrite()) return;
             // Lightweight progress-only update — no full state-update fan-out.
             // Avoids O(state size) broadcast on every 100ms progress tick.
             state.updateQueueProgress(entry.id, {
@@ -808,7 +869,8 @@ async function runOne(entry: QueueEntry): Promise<void> {
     const processStdoutLine = (line: string): void => {
         // Suppress state/progress mutations once abort is requested —
         // prevents late markers from overwriting the cancelled state.
-        const aborted = active?.abortRequested === true;
+        if (!canWrite()) return;
+        const aborted = attempt.abortRequested;
 
         const progress = parseProgress(line);
         if (progress && !aborted) {
@@ -858,7 +920,7 @@ async function runOne(entry: QueueEntry): Promise<void> {
                 line.includes('[PostProcess]')
             )
         ) {
-            state.updateQueueEntry(entry.id, { status: 'extracting' });
+            updateEntry({ status: 'extracting' });
             state.broadcastToWebPanels({
                 v: 1,
                 type: 'download-status',
@@ -871,6 +933,7 @@ async function runOne(entry: QueueEntry): Promise<void> {
     // onData handler — processes both stdout and stderr chunks.
     // Uses partial-line buffering to handle arbitrary chunk boundaries.
     const onData = (chunk: ShellDataChunk): void => {
+        if (!canWrite()) return;
         if (chunk.stream === 'stdout') {
             const data = stdoutPartial + chunk.data;
             const lines = data.split('\n');
@@ -907,17 +970,25 @@ async function runOne(entry: QueueEntry): Promise<void> {
 
     // Build executor — Path A: prefer pipeShellToWebPanel when panel open.
     // Exactly ONE yt-dlp process per entry — no dual invocation.
-    const localCtx = ctx;
-    const executor: ShellExecutor = (opts: ShellExecuteOptions) => {
+    const executor: ShellExecutor = async (opts: ShellExecuteOptions) => {
+        if (!canWrite()) return { exitCode: -999, stdout: '', stderr: '' };
+        const shellAttempt = currentAttempt;
+        const execute = async (run: ShellExecutor): Promise<ShellExecuteResult> => {
+            let settled = false;
+            const guarded = { ...opts, onData: (chunk: ShellDataChunk) => {
+                if (!settled && currentAttempt === shellAttempt && canWrite()) onData(chunk);
+            } };
+            try { return await run(guarded); }
+            finally { settled = true; }
+        };
         if (downloadPanelOpen) {
-            // Pipe path — single yt-dlp process, streams to webview automatically.
-            // On failure (no panel instance, CSP rejection), fall back to direct shell.
-            // This substitution happens within the same attempt, NOT a second process.
-            return localCtx.ui.pipeShellToWebPanel(PANELS.DOWNLOAD, opts).catch(() => {
-                return localCtx.shell.execute(opts);
-            });
+            try { return await execute((options) => localCtx.ui.pipeShellToWebPanel(PANELS.DOWNLOAD, options)); }
+            catch {
+                if (!canWrite()) return { exitCode: -999, stdout: '', stderr: '' };
+                return execute((options) => localCtx.shell.execute(options));
+            }
         }
-        return localCtx.shell.execute(opts);
+        return execute((options) => localCtx.shell.execute(options));
     };
 
     // Retry options
@@ -927,9 +998,10 @@ async function runOne(entry: QueueEntry): Promise<void> {
         maxAttempts: 20,
         maxStalls: 3,
         onAttempt: (attempt, max) => {
+            if (!canWrite()) return;
             currentAttempt = attempt;
             currentMaxAttempts = max;
-            state.updateQueueEntry(entry.id, { attempt });
+            updateEntry({ attempt });
             state.broadcastToWebPanels({
                 v: 1,
                 type: 'download-progress',
@@ -940,7 +1012,7 @@ async function runOne(entry: QueueEntry): Promise<void> {
             });
         },
         // Thread cancellation into retry loop — checked before each new attempt
-        isAborted: () => active?.abortRequested === true,
+        isAborted: () => !canWrite(),
     };
 
     // Run with retry
@@ -951,21 +1023,11 @@ async function runOne(entry: QueueEntry): Promise<void> {
         // Cancel pending throttled callbacks before writing terminal state
         progressThrottle.cancel();
 
-        // Cancel-race check: user intent wins even in exception path
-        if (active?.abortRequested) {
-            state.updateQueueEntry(entry.id, { status: 'cancelled' });
-            state.broadcastToWebPanels({
-                v: 1,
-                type: 'download-status',
-                id: entry.id,
-                status: 'cancelled',
-            });
-            return;
-        }
+        if (!canWrite()) return;
 
         // Unexpected error (not a shell exit code failure)
-        const msg = err instanceof Error ? err.message : String(err);
-        state.updateQueueEntry(entry.id, {
+        const msg = 'Execution did not complete';
+        updateEntry({
             status: 'failed',
             errorMessage: `yt-dlp failed: ${msg}`,
         });
@@ -988,19 +1050,7 @@ async function runOne(entry: QueueEntry): Promise<void> {
     // prevents stale progress from overwriting terminal state fields.
     progressThrottle.cancel();
 
-    // ── Cancel race check ─────────────────────────────────────────────
-    // AFTER executor resolves, re-check abort flag. User intent wins
-    // over late success.
-    if (active?.abortRequested) {
-        state.updateQueueEntry(entry.id, { status: 'cancelled' });
-        state.broadcastToWebPanels({
-            v: 1,
-            type: 'download-status',
-            id: entry.id,
-            status: 'cancelled',
-        });
-        return;
-    }
+    if (!canWrite()) return;
 
     // ── Success path ──────────────────────────────────────────────────
     if (result.exitCode === 0) {
@@ -1052,149 +1102,62 @@ async function runOne(entry: QueueEntry): Promise<void> {
                 result.stdout.includes('has already been downloaded');
         }
 
-        // ── Archive-skip handling ─────────────────────────────────────
-        // When yt-dlp reports the file is already in the download archive,
-        // do NOT create a duplicate library entry. Prefer matching by
-        // filePath (exact artifact) when available; fall back to sourceUrl
-        // only when it is unique in the library to avoid ambiguous matches.
-        if (alreadyInArchive) {
-            const lib = state.getLibrary();
-
-            // Prefer exact file path match when we have a concrete path
-            let existingLib = finalFilePath
-                ? lib.find((l) => l.filePath === finalFilePath)
-                : undefined;
-
-            // Fall back to sourceUrl match only when unambiguous
-            if (!existingLib) {
-                const urlMatches = lib.filter((l) => l.sourceUrl === entry.url);
-                if (urlMatches.length === 1) {
-                    existingLib = urlMatches[0];
-                }
-                // If multiple matches, do not auto-link (ambiguous)
-            }
-
-            if (existingLib) {
-                // Already in library — mark queue entry complete, link to existing
-                state.updateQueueEntry(entry.id, {
-                    status: 'complete',
-                    progress: 100,
-                    finalFilePath: existingLib.filePath,
-                    finalFileUrl: existingLib.fileUrl,
-                    libraryId: existingLib.id,
-                });
-                state.broadcastToWebPanels({
-                    v: 1,
-                    type: 'download-status',
-                    id: entry.id,
-                    status: 'complete',
-                    finalFilePath: existingLib.filePath,
-                    finalFileUrl: existingLib.fileUrl,
-                });
-                return;
-            }
-
-            // Not in library — only proceed to add if we have a valid file path
-            if (!finalFilePath) {
-                const errorMessage =
-                    'File already in download archive \u2014 delete .ytdlp-archive in the output directory and retry to re-download';
-                console.warn(
-                    `[yt-dlp] archive skip without file path for ${entry.id}`,
-                );
-                state.updateQueueEntry(entry.id, {
-                    status: 'failed',
-                    errorMessage,
-                });
-                state.broadcastToWebPanels({
-                    v: 1,
-                    type: 'download-status',
-                    id: entry.id,
-                    status: 'failed',
-                    errorMessage,
-                });
-                return;
-            }
-            // Fall through to normal library creation with the captured path
-        }
-
-        // Guard: do NOT create a LibraryEntry without a concrete file path.
-        if (!finalFilePath) {
-            const errorMessage = 'Download completed but file path could not be determined';
-            console.warn(`[yt-dlp] exit 0 but no file path for ${entry.id} (parser miss)`);
-            state.updateQueueEntry(entry.id, {
-                status: 'failed',
-                errorMessage,
-            });
-            state.broadcastToWebPanels({
-                v: 1,
-                type: 'download-status',
-                id: entry.id,
-                status: 'failed',
-                errorMessage,
-            });
+        const library = state.getLibrary();
+        const urlMatches = library.filter((item) => item.sourceUrl === entry.url);
+        const existingLib = alreadyInArchive
+            ? (library.find((item) => item.filePath === finalFilePath) ?? (urlMatches.length === 1 ? urlMatches[0] : undefined))
+            : undefined;
+        if (existingLib) finalFilePath = existingLib.filePath;
+        const failOutput = () => {
+            updateEntry({ status: 'failed', errorMessage: 'Download output could not be verified.' });
+            state.broadcastToWebPanels({ v: 1, type: 'download-status', id: entry.id, status: 'failed', errorMessage: 'Download output could not be verified.' });
+        };
+        if (!finalFilePath || !finalFilePath.startsWith('/') || finalFilePath.includes('\0') ||
+            finalFilePath.split('/').some((part) => part === '..' || part === '.')) {
+            failOutput();
             return;
         }
-
-        // Compute file URL using pathToUrl (no hand-concatenation of file://)
         const fileUrl = pathToUrl(finalFilePath);
-        const ext = fileExtension(finalFilePath) ?? '';
-
-        // Emit final progress tick (100%) synchronously — ensures the UI
-        // shows completion (throttle is already cancelled above).
-        state.broadcastToWebPanels({
-            v: 1,
-            type: 'download-progress',
-            id: entry.id,
-            percent: 100,
-            attempt: currentAttempt,
-            maxAttempts: currentMaxAttempts,
-        });
-
-        // Get file size via getFileInfo if available
-        let fileSize = 0;
+        let fileSize: number;
         try {
             const info = await localCtx.fileOps.getFileInfo(fileUrl);
-            fileSize = info.size ?? 0;
+            if (!canWrite()) return;
+            if (!info || info.url !== fileUrl || info.isDirectory !== false ||
+                typeof info.size !== 'number' || !Number.isFinite(info.size) || info.size < 0) {
+                failOutput();
+                return;
+            }
+            fileSize = info.size;
         } catch {
-            // getFileInfo may fail for various reasons — use 0
+            if (canWrite()) failOutput();
+            return;
         }
-
-        // Build LibraryEntry — reuse queue entry ID as library ID (invariant)
-        const libraryEntry: LibraryEntry = {
+        if (!canWrite()) return;
+        const libraryEntry: LibraryEntry | undefined = existingLib ? undefined : {
             id: entry.id,
             sourceUrl: entry.url,
             fileUrl,
             filePath: finalFilePath,
             title: entry.title ?? entry.url,
-            duration: undefined,
-            fileExt: ext,
+            fileExt: fileExtension(finalFilePath) ?? '',
             fileSize,
             downloadedAt: new Date().toISOString(),
             favorite: false,
             groupTag: entry.groupTag ?? undefined,
             request: req,
         };
-
-        state.addToLibrary(libraryEntry);
-
-        // Update queue entry with completion details
-        state.updateQueueEntry(entry.id, {
-            status: 'complete',
-            progress: 100,
-            finalFilePath,
-            finalFileUrl: fileUrl,
-            libraryId: entry.id,
-        });
-
+        updateEntry({
+            status: 'complete', progress: 100, finalFilePath,
+            finalFileUrl: fileUrl, libraryId: existingLib?.id ?? entry.id,
+        }, libraryEntry);
         state.broadcastToWebPanels({
-            v: 1,
-            type: 'download-status',
-            id: entry.id,
-            status: 'complete',
-            finalFilePath,
-            finalFileUrl: fileUrl,
+            v: 1, type: 'download-progress', id: entry.id, percent: 100,
+            attempt: currentAttempt, maxAttempts: currentMaxAttempts,
         });
-
+        state.broadcastToWebPanels({
+            v: 1, type: 'download-status', id: entry.id, status: 'complete',
+            finalFilePath, finalFileUrl: fileUrl,
+        });
         return;
     }
 
@@ -1207,7 +1170,7 @@ async function runOne(entry: QueueEntry): Promise<void> {
     // Error message MUST name the tool and exit code per epic acceptance criteria
     const errorMessage = `yt-dlp exited with ${result.exitCode}: ${parsed.message}`;
 
-    state.updateQueueEntry(entry.id, {
+    updateEntry({
         status: 'failed',
         errorCode: parsed.category,
         errorMessage,
@@ -1231,20 +1194,22 @@ async function runOne(entry: QueueEntry): Promise<void> {
 async function runLoop(): Promise<void> {
     if (loopRunning) return;
     loopRunning = true;
+    const loopGeneration = generation;
 
     try {
-        while (!queuePaused) {
+        while (generation === loopGeneration && ctx && !queuePaused) {
             const next = state.getQueue().find((e) => e.status === 'queued');
             if (!next) break;
 
-            active = { id: next.id, abortRequested: false };
+            const attempt: ActiveAttempt = { id: next.id, abortRequested: false, entry: next, request: next.request, generation: loopGeneration };
+            active = attempt;
             try {
-                await runOne(next);
+                await runOne(next, attempt);
             } finally {
-                active = null;
+                if (active === attempt) active = null;
             }
         }
     } finally {
-        loopRunning = false;
+        if (generation === loopGeneration) loopRunning = false;
     }
 }

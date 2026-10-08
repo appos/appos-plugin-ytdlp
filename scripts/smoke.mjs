@@ -79,6 +79,7 @@ const panelMessages = [];
  * and verify that the shipped artifact's security/error logic works.
  */
 const messageHandlers = {};
+const actionRegistrations = [];
 
 function buildMockCtx() {
     const noop = () => {};
@@ -141,6 +142,22 @@ function buildMockCtx() {
         },
         commands: {
             register: noop,
+        },
+        actions: {
+            register: async (definition, handler) => {
+                const token = `action-${actionRegistrations.length}`;
+                actionRegistrations.push({ definition: { ...definition, id: hostActionId(definition.id) }, handler, token });
+                return token;
+            },
+            registerFromCommand: async (commandId, metadata) => {
+                const token = `action-${actionRegistrations.length}`;
+                actionRegistrations.push({ definition: { ...metadata, id: hostActionId(metadata.id ?? commandId) }, token });
+                return token;
+            },
+            unregister: asyncNoop,
+        },
+        notifications: {
+            emit: async () => ({ id: 'mock-notification' }),
         },
         events: {
             subscribe: () => 'mock-event-token',
@@ -211,6 +228,15 @@ console.log(`OK: ${depMsgs.length} dependency messages broadcast to panels`);
 const stateMsgs = panelMessages.filter((m) => m.msg.type === 'state-update');
 assert.ok(stateMsgs.length > 0, 'activation must broadcast state-update to panels');
 console.log(`OK: ${stateMsgs.length} state-update messages broadcast`);
+
+assert.deepEqual(actionRegistrations.map(({ definition }) => definition.id).sort(), [
+    'space.appos.ytdlp:clear-completed',
+    'space.appos.ytdlp:downloadUrl',
+    'space.appos.ytdlp:open-download-panel',
+    'space.appos.ytdlp:open-library-panel',
+    'space.appos.ytdlp:paste-and-download',
+    'space.appos.ytdlp:recheck-dependencies',
+], 'successful real-bundle activation must register exactly the six qualified public actions');
 
 // ── Step 6: Exercise bundled security module via message handlers ────
 // Feed messages through the captured onWebPanelMessage handler to
@@ -306,6 +332,649 @@ try {
     process.exit(1);
 }
 console.log('OK: deactivate() returned without throwing');
+
+// ── Isolated real-bundle action / terminal-outcome fixtures ─────────
+// Each fixture gets a fresh IIFE module graph. These adapters model only
+// the host contract; no native shell, network, or notification is invoked.
+
+function qualifyActionId(id) {
+    return id.includes(':') ? id : `space.appos.ytdlp:${id}`;
+}
+
+function hostActionId(id) {
+    assert.ok(typeof id === 'string' && !id.includes(':'), 'host ActionDefinition requires a local id before applying the plugin namespace');
+    return `space.appos.ytdlp:${id}`;
+}
+
+const ACTION_IDS = [
+    'recheck-dependencies', 'open-download-panel', 'open-library-panel',
+    'clear-completed', 'paste-and-download', 'downloadUrl',
+].map(qualifyActionId).sort();
+const MEDIA_URL = 'https://www.youtube.com/watch?v=fixture-secret';
+const OUTPUT_PATH = '/tmp/yt-dlp-smoke-test/private-media.mp4';
+const REQUEST_MARKERS = ['fixture-secret', 'private-media', '/tmp/yt-dlp', 'proxy-secret', 'raw-secret'];
+const clone = (value) => JSON.parse(JSON.stringify(value));
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
+function deferred() {
+    let resolve;
+    let reject;
+    const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+    return { promise, resolve, reject };
+}
+
+async function until(predicate, label) {
+    for (let i = 0; i < 100; i++) {
+        if (predicate()) return;
+        await tick();
+    }
+    assert.fail(`Fixture did not reach ${label}`);
+}
+
+function requestSnapshot(overrides = {}) {
+    return {
+        format: 'best', quality: 'best', outputDir: '/tmp/yt-dlp-smoke-test',
+        filenameTemplate: '%(title)s.%(ext)s', archivePath: '/tmp/yt-dlp-smoke-test/.ytdlp-archive',
+        tempDir: '/tmp/yt-dlp-smoke-test/.ytdlp-temp', ...overrides,
+    };
+}
+
+function queueEntry(status, overrides = {}) {
+    return {
+        id: 'restored-entry', url: MEDIA_URL, title: 'private-media', status,
+        progress: 0, speed: null, eta: null, errorCode: null, errorMessage: null,
+        groupTag: null, groupLabel: null, attempt: 0, lastKnownPercent: null,
+        createdAt: '2026-10-08T00:00:00.000Z', finalFilePath: null,
+        finalFileUrl: null, libraryId: null, request: requestSnapshot(), ...overrides,
+    };
+}
+
+function libraryEntry() {
+    return {
+        id: 'existing-library', sourceUrl: MEDIA_URL, fileUrl: `file://${OUTPUT_PATH}`,
+        filePath: OUTPUT_PATH, title: 'private-media', fileExt: 'mp4', fileSize: 123,
+        downloadedAt: '2026-10-08T00:00:00.000Z', favorite: false, request: requestSnapshot(),
+    };
+}
+
+function fileInfo(url = `file://${OUTPUT_PATH}`) {
+    return {
+        url, name: 'private-media.mp4', size: 123, isDirectory: false,
+        modificationDate: null, isHidden: false, fileExtension: 'mp4',
+    };
+}
+
+function createFixture(options = {}) {
+    const ctx = buildMockCtx();
+    const handlers = new Map();
+    const commands = new Map();
+    const actions = new Map();
+    const tokens = new Map();
+    const registrations = [];
+    const actionReceipts = [];
+    const unregistered = [];
+    const messages = [];
+    const notifications = [];
+    const notificationStates = [];
+    const shellCalls = [];
+    const downloadCalls = [];
+    const metadataCalls = [];
+    const logs = [];
+    const effects = [];
+    const cacheWrites = [];
+    let rawState = { queue: [], library: [] };
+    let registrationCount = 0;
+    let terminalCancelSent = false;
+    const localConsole = Object.fromEntries(['log', 'info', 'warn', 'error'].map((level) => [
+        level, (...values) => logs.push({ level, text: values.map(String).join(' ') }),
+    ]));
+    const sandbox = { globalThis: {}, console: localConsole, URL };
+    vm.createContext(sandbox);
+    vm.runInContext(bundle, sandbox);
+
+    for (const [key, value] of Object.entries(options.settings ?? {})) ctx.settings.set(key, value);
+    ctx.cache.get = async (key) => {
+        if (options.cacheGet) return options.cacheGet(key);
+        if (key === 'ytdlp:queue') return options.queue ?? [];
+        if (key === 'ytdlp:library') return options.library ?? [];
+        if (key === 'ytdlp:initialized') return true;
+        return null;
+    };
+    ctx.cache.set = async (key, value, writeOptions) => {
+        cacheWrites.push({ key, value: clone(value), options: writeOptions });
+        return true;
+    };
+    ctx.feedback.toast = async (message, toastOptions) => effects.push({ type: 'toast', message, ...toastOptions });
+    ctx.ui.postToWebPanel = (panelId, msg) => {
+        if (msg.type === 'state-update') rawState = msg;
+        messages.push({ panelId, msg: clone(msg) });
+        const terminal = msg.type === 'state-update' && msg.queue.find(({ status }) => status === 'complete' || status === 'failed');
+        if (options.cancelOnTerminal && terminal && !terminalCancelSent) {
+            terminalCancelSent = true;
+            handlers.get('download')?.({ data: { v: 1, type: 'cancel-download', id: terminal.id } });
+        }
+    };
+    ctx.ui.onWebPanelMessage = (panelId, handler) => {
+        handlers.set(panelId, handler);
+    };
+    ctx.ui.showPaneTab = (panelId, tabOptions) => effects.push({ type: 'pane', panelId, ...tabOptions });
+    ctx.commands.register = (id, definition) => {
+        commands.set(id, definition.handler);
+    };
+    ctx.lifecycle.getDependencyStatus = async () => [
+        { id: 'yt-dlp', name: 'yt-dlp', satisfied: options.toolAvailable !== false },
+        { id: 'ffmpeg', name: 'ffmpeg', satisfied: true },
+    ];
+    ctx.lifecycle.recheckDependencies = async () => effects.push({ type: 'recheck' });
+    ctx.workspaces.apply = async () => { effects.push({ type: 'workspace' }); return true; };
+    ctx.clipboard.read = async () => options.clipboard ?? MEDIA_URL;
+    ctx.fileOps.createDirectory = async (...args) => options.createDirectory?.(...args);
+    ctx.fileOps.getFileInfo = async (url) => {
+        metadataCalls.push(url);
+        return options.getFileInfo ? options.getFileInfo(url) : fileInfo(url);
+    };
+    ctx.shell.execute = async (opts) => {
+        shellCalls.push(opts);
+        if (options.shell) return options.shell(opts);
+        if (opts.args.includes('--dump-single-json')) {
+            return { exitCode: 0, stdout: JSON.stringify(options.playlist ?? {
+                id: 'fixture-playlist', title: 'private-media playlist', playlist_count: 2,
+                entries: [{ id: 'first', ie_key: 'Youtube' }, { id: 'second', ie_key: 'Youtube' }],
+            }), stderr: '' };
+        }
+        if (opts.args.includes('--dump-json')) {
+            return { exitCode: 0, stdout: JSON.stringify({ id: 'fixture', title: 'private-media', webpage_url: MEDIA_URL }), stderr: '' };
+        }
+        return executeDownload(opts);
+    };
+    async function executeDownload(opts) {
+        downloadCalls.push(opts);
+        if (options.download) return options.download(opts, downloadCalls.length);
+        return { exitCode: 0, stdout: `after_move:filepath:${OUTPUT_PATH}\n`, stderr: '' };
+    }
+    ctx.ui.pipeShellToWebPanel = async (_panelId, opts) => executeDownload(opts);
+
+    async function register(definition, handler, kind) {
+        registrationCount++;
+        if (options.registrationGate && registrationCount === options.registrationGate.at) {
+            await options.registrationGate.pending.promise;
+        }
+        if (registrationCount === options.rejectRegistrationAt) throw new Error('raw-secret registration rejected');
+        const id = hostActionId(definition.id);
+        assert.ok(!actions.has(id), `host rejects duplicate action registration: ${id}`);
+        assert.ok(['read', 'write', 'external', 'destructive'].includes(definition.risk), 'actions require explicit host risk');
+        assert.ok(typeof (definition.displayName ?? definition.title) === 'string', 'actions require a display name');
+        if (kind === 'direct') {
+            assert.equal(definition.inputSchema?.type, 'object', 'direct action has an object schema');
+            assert.equal(definition.inputSchema?.additionalProperties, false, 'direct schema forbids extra fields');
+            assert.deepEqual(Array.from(definition.inputSchema.required ?? []), ['url'], 'direct schema requires url');
+            assert.equal(definition.inputSchema.properties?.url?.type, 'string');
+            assert.equal(definition.inputSchema.properties?.format?.type, 'string');
+            assert.equal(definition.inputSchema.properties?.quality?.type, 'string');
+            assert.equal(definition.outputSchema?.type, 'object');
+            assert.equal(definition.outputSchema?.additionalProperties, false);
+            assert.deepEqual(Array.from(definition.outputSchema?.required ?? []), ['enqueuedIds']);
+            assert.equal(definition.outputSchema.properties?.enqueuedIds?.type, 'array');
+            assert.equal(definition.outputSchema.properties?.enqueuedIds?.items?.type, 'string');
+            assert.ok(definition.visibility?.length > 0, 'direct action has explicit visibility');
+            assert.ok(definition.visibility.every((value) => ['palette', 'api', 'agent', 'automation'].includes(value)), 'visibility uses host vocabulary');
+        }
+        const token = `fixture-action-${registrationCount}`;
+        actions.set(id, { definition, handler });
+        tokens.set(token, id);
+        registrations.push({ id, token, kind, definition });
+        return token;
+    }
+    ctx.actions = options.missingActions ? undefined : {
+        register: (definition, handler) => register(definition, handler, 'direct'),
+        registerFromCommand: (commandId, metadata) => register({
+            inputSchema: {}, visibility: ['palette'], approval: 'auto',
+            ...metadata, id: metadata.id ?? commandId,
+        }, async () => {
+            const localId = commandId.split(':').at(-1);
+            const handler = commands.get(localId);
+            assert.ok(handler, `command adapter must resolve ${localId}`);
+            await handler();
+            return null;
+        }, 'command'),
+        unregister: async (token) => {
+            unregistered.push(token);
+            const id = tokens.get(token);
+            if (id) actions.delete(id);
+            tokens.delete(token);
+        },
+    };
+    ctx.notifications = options.missingNotifications ? undefined : {
+        emit: async (params) => {
+            const allowed = new Set(['level', 'title', 'body', 'category', 'threadIdentifier']);
+            assert.ok(Object.keys(params).every((key) => allowed.has(key)), 'notification uses supported host keys');
+            assert.ok(['debug', 'info', 'warning', 'critical'].includes(params.level), 'notification uses a host level');
+            assert.equal(typeof params.title, 'string');
+            assert.equal(typeof params.body, 'string');
+            notifications.push(clone(params));
+            notificationStates.push(clone(rawState));
+            if (options.rejectNotification) throw new Error('raw-secret notification delivery rejected');
+            return { id: `fixture-notification-${notifications.length}` };
+        },
+    };
+    if (options.missingActionMethod && ctx.actions) delete ctx.actions[options.missingActionMethod];
+    if (options.missingEmit && ctx.notifications) delete ctx.notifications.emit;
+
+    function validateHostSchema(action, input) {
+        const definition = action.definition.inputSchema;
+        if (definition?.type !== 'object') return;
+        assert.ok(input && typeof input === 'object' && !Array.isArray(input), 'host schema rejects non-object input');
+        for (const required of definition.required ?? []) assert.ok(Object.hasOwn(input, required), 'host schema rejects missing required input');
+        for (const [key, value] of Object.entries(input)) {
+            const property = definition.properties?.[key];
+            assert.ok(property, 'host schema rejects extra input');
+            assert.equal(typeof value, property.type, 'host schema rejects coercible input');
+            if (property.enum) assert.ok(property.enum.includes(value), 'host schema rejects unsupported enum input');
+        }
+    }
+    async function invokeViaHost(id, input = {}, source = 'plugin') {
+        const actionId = qualifyActionId(id);
+        const action = actions.get(actionId);
+        assert.ok(action, 'host pipeline rejects an unknown action');
+        assert.equal(source, 'plugin', 'this invoker fixture models the default plugin source');
+        assert.ok(action.definition.visibility.includes('api'), 'host visibility rejects plugin invocation without api');
+        validateHostSchema(action, input);
+        const receipt = {
+            receiptId: `fixture-receipt-${actionReceipts.length + 1}`, actionId, source,
+            startedAt: new Date().toISOString(), completedAt: '', result: { kind: 'succeeded' },
+        };
+        try {
+            effects.push({ type: 'action-handler', id });
+            await action.handler({ invocationId: receipt.receiptId, source, input });
+        } catch (error) {
+            receipt.result = { kind: 'failed', error: String(error) };
+        }
+        receipt.completedAt = new Date().toISOString();
+        actionReceipts.push(receipt);
+        return receipt;
+    }
+    if (ctx.actions) ctx.actions.invoke = invokeViaHost;
+
+    return {
+        ctx, sandbox, handlers, actions, registrations, actionReceipts, unregistered, messages, notifications,
+        notificationStates, shellCalls, downloadCalls, metadataCalls, effects, logs, cacheWrites,
+        state: () => rawState,
+        activate: async () => { await sandbox.globalThis.activate(ctx); await tick(); },
+        deactivate: () => sandbox.globalThis.deactivate(),
+        invokeHandler: async (id, input, schema = false) => {
+            const action = actions.get(qualifyActionId(id));
+            assert.ok(action, `registered action ${id} must remain callable`);
+            if (schema) validateHostSchema(action, input);
+            effects.push({ type: 'action-handler', id });
+            return action.handler({ invocationId: 'fixture-invocation', source: 'plugin', input });
+        },
+        send: async (type, fields = {}) => {
+            const handler = handlers.get('download');
+            assert.ok(handler, 'download handler must exist');
+            handler({ data: { v: 1, type, ...fields } });
+            await tick();
+        },
+    };
+}
+
+function assertTerminalNotification(fixture, status, count = 1) {
+    assert.equal(fixture.notifications.length, count, 'one delivery per committed terminal transition');
+    const notification = fixture.notifications.at(-1);
+    assert.equal(notification.category, status === 'complete' ? 'download.complete' : 'download.failed');
+    assert.equal(notification.title, status === 'complete' ? 'Download complete' : 'Download failed');
+    assert.equal(notification.level, status === 'complete' ? 'info' : 'warning');
+    assert.equal(notification.threadIdentifier, 'space.appos.ytdlp.downloads');
+    for (const marker of REQUEST_MARKERS) assert.ok(!notification.body.includes(marker), `notification body excludes ${marker}`);
+    assert.ok(!/https?:\/\/|file:\/\/|--[a-z]|stderr|\.mp4/i.test(notification.body), 'notification body contains only a safe outcome label');
+    assert.ok(fixture.notificationStates.at(-1).queue.some((entry) => entry.status === status), 'delivery follows committed terminal state');
+}
+
+async function enqueueViaPanel(fixture) {
+    await fixture.send('queue-download', { requestId: 'fixture-enqueue', url: MEDIA_URL, format: 'best', quality: 'best' });
+    await until(() => fixture.state().queue.length > 0, 'queue admission');
+    return fixture.state().queue[0].id;
+}
+
+async function assertPanelHandlerInert(fixture) {
+    if (!fixture.handlers.has('download')) return;
+    const before = clone(fixture.state());
+    const calls = fixture.downloadCalls.length;
+    await fixture.send('queue-download', { requestId: 'disposed-enqueue', url: MEDIA_URL, format: 'best', quality: 'best' });
+    assert.deepEqual(clone(fixture.state()), before, 'disposed panel callback cannot mutate state');
+    assert.equal(fixture.downloadCalls.length, calls, 'disposed panel callback cannot execute downloads');
+}
+
+async function runContractFixtures() {
+    console.log('\n--- Real-bundle launch action and terminal contracts ---');
+    const unhandled = [];
+    const onUnhandled = (reason) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    const fixtures = [];
+    const make = (options) => { const fixture = createFixture(options); fixtures.push(fixture); return fixture; };
+    try {
+        const manifest = JSON.parse(await fs.readFile(path.resolve(__dirname, '..', 'plugin.json'), 'utf8'));
+        for (const permission of ['actions.register', 'actions.invoke', 'notifications.emit']) assert.ok(manifest.permissions.includes(permission), `manifest requires ${permission}`);
+        assert.deepEqual(manifest.dependencies.plugins, [{ id: 'space.appos.core.notifications', minVersion: '>=1.0.0', required: true }]);
+        assert.deepEqual(manifest.shellCommands, ['yt-dlp', 'ffmpeg'], 'external-tool shell policy is preserved');
+        assert.deepEqual(manifest.dependencies.system.map(({ name, required }) => ({ name, required })), [
+            { name: 'yt-dlp', required: true }, { name: 'ffmpeg', required: false },
+        ], 'system dependency policy is preserved');
+
+        const actionFixture = make({ settings: { defaultFormat: 'webm', defaultQuality: '720p' } });
+        await actionFixture.activate();
+        assert.deepEqual([...actionFixture.actions.keys()].sort(), ACTION_IDS);
+        assert.equal(actionFixture.registrations.filter(({ kind }) => kind === 'command').length, 5);
+        assert.equal(actionFixture.registrations.filter(({ kind }) => kind === 'direct').length, 1);
+        assert.ok(actionFixture.registrations.filter(({ kind }) => kind === 'command')
+            .every(({ definition }) => definition.visibility.includes('palette') && definition.visibility.includes('api')),
+            'all five command adapters support palette and default plugin invocation');
+        await actionFixture.invokeHandler('recheck-dependencies', { ignored: true });
+        assert.equal(actionFixture.effects.filter(({ type }) => type === 'recheck').length, 1);
+        const hostSuccess = await actionFixture.ctx.actions.invoke('recheck-dependencies');
+        assert.equal(hostSuccess.source, 'plugin');
+        assert.equal(hostSuccess.result.kind, 'succeeded');
+        assert.ok(!Object.hasOwn(hostSuccess, 'output'), 'host receipt does not expose handler output');
+        const recheckAction = actionFixture.actions.get(qualifyActionId('recheck-dependencies'));
+        const previousVisibility = recheckAction.definition.visibility;
+        recheckAction.definition.visibility = ['palette'];
+        const beforeVisibilityHandlers = actionFixture.effects.filter(({ type }) => type === 'action-handler').length;
+        const beforeVisibilityReceipts = actionFixture.actionReceipts.length;
+        await assert.rejects(() => actionFixture.ctx.actions.invoke('recheck-dependencies'), /host visibility rejects/);
+        assert.equal(actionFixture.effects.filter(({ type }) => type === 'action-handler').length, beforeVisibilityHandlers);
+        assert.equal(actionFixture.actionReceipts.length, beforeVisibilityReceipts, 'visibility rejection precedes receipt creation');
+        recheckAction.definition.visibility = previousVisibility;
+        for (const [id, panelId, pane] of [['open-download-panel', 'download', 'left'], ['open-library-panel', 'library', 'right']]) {
+            await actionFixture.invokeHandler(id);
+            assert.ok(actionFixture.effects.some((effect) => effect.type === 'pane' && effect.panelId === panelId && effect.pane === pane));
+        }
+        await actionFixture.send('pause-queue');
+        const admitted = await actionFixture.invokeHandler('downloadUrl', { url: MEDIA_URL }, true);
+        assert.equal(admitted.enqueuedIds.length, 1);
+        assert.equal(actionFixture.state().queue[0].id, admitted.enqueuedIds[0]);
+        assert.equal(actionFixture.state().queue[0].request.format, 'webm');
+        assert.equal(actionFixture.state().queue[0].request.quality, '720p');
+        await actionFixture.invokeHandler('downloadUrl', { url: 'https://vimeo.com/explicit', format: 'mp3', quality: '1080p' }, true);
+        assert.equal(actionFixture.state().queue.at(-1).request.format, 'mp3');
+        assert.equal(actionFixture.state().queue.at(-1).request.quality, '1080p');
+        const beforeInvalid = clone(actionFixture.state().queue);
+        const shellCount = actionFixture.shellCalls.length;
+        for (const input of [null, [], {}, { url: 123 }, { url: MEDIA_URL, format: 123 }, { url: MEDIA_URL, quality: null },
+            { url: MEDIA_URL, advancedArgs: ['--exec'] }, { url: MEDIA_URL, outputDir: '/tmp' },
+            { url: MEDIA_URL, format: 'unsupported' }, { url: '-raw-secret' }, { url: 'javascript:raw-secret' }]) {
+            await assert.rejects(() => actionFixture.invokeHandler('downloadUrl', input),
+                (error) => !REQUEST_MARKERS.some((marker) => String(error).includes(marker)),
+                'direct handler rejects invalid input with a sanitized error even without the host schema');
+        }
+        const handlerCalls = actionFixture.effects.filter(({ type }) => type === 'action-handler').length;
+        await assert.rejects(() => actionFixture.invokeHandler('downloadUrl', { url: MEDIA_URL, extra: true }, true), /host schema rejects extra/);
+        assert.equal(actionFixture.effects.filter(({ type }) => type === 'action-handler').length, handlerCalls, 'schema rejection precedes handler execution');
+        const receiptsBeforeSchema = actionFixture.actionReceipts.length;
+        await assert.rejects(() => actionFixture.ctx.actions.invoke('downloadUrl', { url: MEDIA_URL, extra: true }), /host schema rejects extra/);
+        assert.equal(actionFixture.actionReceipts.length, receiptsBeforeSchema, 'host schema rejection creates no action receipt');
+        assert.equal(actionFixture.effects.filter(({ type }) => type === 'action-handler').length, handlerCalls);
+        const invalidUrlReceipt = await actionFixture.ctx.actions.invoke('downloadUrl', { url: '-raw-secret' });
+        assert.equal(invalidUrlReceipt.result.kind, 'failed', 'handler rejection resolves with the host failed outcome');
+        assert.ok(!invalidUrlReceipt.result.error.includes('raw-secret'));
+        assert.ok(!Object.hasOwn(invalidUrlReceipt, 'output'));
+        assert.deepEqual(clone(actionFixture.state().queue), beforeInvalid);
+        assert.equal(actionFixture.shellCalls.length, shellCount, 'invalid input never reaches probes or shell');
+        await actionFixture.invokeHandler('paste-and-download');
+        assert.equal(actionFixture.state().queue.length, 3, 'legacy clipboard command keeps queue behavior');
+        await actionFixture.invokeHandler('clear-completed');
+        assert.equal(actionFixture.state().queue.length, 3, 'clear-completed preserves queued entries');
+        const writesBeforeDeactivate = actionFixture.cacheWrites.length;
+        await actionFixture.deactivate();
+        assert.equal(actionFixture.actions.size, 0, 'deactivation unregisters all opaque action tokens');
+        assert.deepEqual(actionFixture.cacheWrites.slice(writesBeforeDeactivate).map(({ key }) => key).sort(),
+            ['ytdlp:history', 'ytdlp:library', 'ytdlp:queue'], 'ordinary deactivation flushes all three owned state shards');
+
+        for (const options of [{ toolAvailable: false }, { settings: { outputDir: 'relative' } },
+            { settings: { filenameTemplate: '../raw-secret' } }, { createDirectory: async () => { throw new Error('raw-secret output failure'); } }]) {
+            const fixture = make(options);
+            await fixture.activate();
+            assert.equal(fixture.actions.size, 6, 'recovery actions survive unavailable download admission');
+            await assert.rejects(() => fixture.invokeHandler('downloadUrl', { url: MEDIA_URL }), (error) => !String(error).includes('raw-secret'));
+            const failedReceipt = await fixture.ctx.actions.invoke('downloadUrl', { url: MEDIA_URL });
+            assert.equal(failedReceipt.result.kind, 'failed', 'admission rejection resolves as a failed host receipt');
+            assert.ok(!failedReceipt.result.error.includes('raw-secret'));
+            assert.equal(fixture.state().queue.length, 0);
+            assert.equal(fixture.shellCalls.length, 0, 'admission guards run before metadata or download');
+        }
+        for (const options of [{ missingActions: true }, { missingActionMethod: 'registerFromCommand' },
+            { missingNotifications: true }, { missingEmit: true }, { rejectRegistrationAt: 3 }]) {
+            const fixture = make(options);
+            await assert.rejects(() => fixture.activate());
+            assert.equal(fixture.actions.size, 0, 'registration failure cleans partial action registrations');
+            await assertPanelHandlerInert(fixture);
+        }
+        const repeated = make();
+        await repeated.activate();
+        await repeated.activate();
+        assert.deepEqual([...repeated.actions.keys()].sort(), ACTION_IDS, 'repeated activation converges to six actions');
+        assert.equal(repeated.unregistered.length, 6, 'repeated activation disposes prior action tokens');
+
+        const heldCache = deferred();
+        const heldRestore = make({ cacheGet: () => heldCache.promise });
+        let heldActivationFinished = false;
+        let heldActivationError;
+        const heldActivation = heldRestore.activate().then(
+            () => { heldActivationFinished = true; },
+            (error) => { heldActivationError = error; },
+        );
+        try {
+            await until(() => heldActivationFinished || heldActivationError, 'activation without waiting for held cache');
+            assert.equal(heldActivationError, undefined);
+            assert.equal(heldRestore.actions.size, 6, 'held cache preserves six recovery actions');
+            assert.ok(heldRestore.handlers.has('download') && heldRestore.handlers.has('library'), 'held cache preserves both UI panels');
+            assert.equal(heldRestore.ctx.settings.get('outputDir'), '/tmp/yt-dlp-smoke-test', 'held cache preserves configured absolute output');
+            await assert.rejects(() => heldRestore.invokeHandler('downloadUrl', { url: MEDIA_URL }));
+            assert.equal(heldRestore.state().queue.length, 0);
+            assert.equal(heldRestore.shellCalls.length, 0, 'unready owned state cannot reach a URL probe');
+
+            const newerRestore = make({ queue: [queueEntry('complete', { id: 'newer-restored-entry' })] });
+            await heldRestore.sandbox.globalThis.activate(newerRestore.ctx);
+            await tick();
+            assert.equal(heldRestore.actions.size, 0, 'new activation disposes previous action handles');
+            assert.equal(newerRestore.actions.size, 6);
+            heldCache.resolve([queueEntry('complete', { id: 'stale-restored-entry' })]);
+            await heldActivation;
+            await tick();
+            assert.deepEqual(Array.from(newerRestore.state().queue, ({ id }) => id), ['newer-restored-entry'], 'stale restore cannot overwrite newer activation state');
+            assert.equal(newerRestore.notifications.length, 0, 'restoring current or stale terminal entries stays silent');
+        } finally {
+            heldCache.resolve(null);
+            await heldActivation;
+        }
+        const deactivatedCache = deferred();
+        const heldDeactivation = make({ cacheGet: () => deactivatedCache.promise });
+        await heldDeactivation.activate();
+        await heldDeactivation.deactivate();
+        assert.equal(heldDeactivation.actions.size, 0, 'held restoration does not block action teardown');
+        deactivatedCache.resolve([queueEntry('complete', { id: 'deactivated-stale-entry' })]);
+        await tick();
+        await assertPanelHandlerInert(heldDeactivation);
+        assert.equal(heldDeactivation.state().queue.length, 0, 'deactivated restore cannot admit stale queue state');
+        assert.ok(heldDeactivation.cacheWrites.every(({ key, value }) => key !== 'ytdlp:queue' || !value.some(({ id }) => id === 'deactivated-stale-entry')),
+            'deactivated restore cannot persist stale queue state');
+        const rejectedCache = make({ cacheGet: async () => { throw new Error('raw-secret cache failure'); } });
+        await rejectedCache.activate();
+        assert.equal(rejectedCache.actions.size, 6, 'current cache rejection preserves recovery UI/actions');
+        await rejectedCache.send('pause-queue');
+        assert.equal((await rejectedCache.invokeHandler('downloadUrl', { url: MEDIA_URL })).enqueuedIds.length, 1, 'current cache rejection recovers with an empty owned state');
+
+        const registrationGate = { at: 3, pending: deferred() };
+        const pendingRegistration = make({ registrationGate });
+        const activating = pendingRegistration.activate();
+        const activationOutcome = activating.then(() => null, (error) => error);
+        await until(() => pendingRegistration.registrations.length === 2, 'pending action registration');
+        const deactivating = pendingRegistration.deactivate();
+        registrationGate.pending.resolve();
+        await Promise.all([activationOutcome, deactivating]);
+        assert.equal(pendingRegistration.actions.size, 0, 'deactivation fences delayed registration');
+        await assertPanelHandlerInert(pendingRegistration);
+
+        const pendingProbe = deferred();
+        const handlerFixture = make({ shell: () => pendingProbe.promise });
+        await handlerFixture.activate();
+        const invoking = handlerFixture.invokeHandler('downloadUrl', { url: MEDIA_URL });
+        const invocationOutcome = invoking.then(() => null, (error) => error);
+        await until(() => handlerFixture.shellCalls.length > 0, 'pending URL probe');
+        await handlerFixture.deactivate();
+        pendingProbe.resolve({ exitCode: 0, stdout: JSON.stringify({ id: 'fixture', title: 'private-media', webpage_url: MEDIA_URL }), stderr: '' });
+        assert.ok(await invocationOutcome, 'stale direct handler rejects after deactivation');
+        assert.equal(handlerFixture.state().queue.length, 0, 'stale handler cannot enqueue');
+
+        for (const [playlist, expectedCount] of [
+            [{ id: 'list', playlist_count: 2, entries: [{ id: 'first', ie_key: 'Youtube' }, { id: 'second', ie_key: 'Youtube' }] }, 2],
+            [{ id: 'oversized', playlist_count: 501, entries: [{ id: 'first', ie_key: 'Youtube' }] }, 0],
+            [{ id: 'empty', playlist_count: 0, entries: [] }, 0],
+            [{ id: 'unresolved', playlist_count: 1, entries: [{ id: 'raw-secret' }] }, 0],
+        ]) {
+            const fixture = make({ playlist });
+            await fixture.activate();
+            await fixture.send('pause-queue');
+            const invoke = () => fixture.invokeHandler('downloadUrl', { url: 'https://www.youtube.com/playlist?list=fixture-secret' });
+            if (expectedCount) assert.equal((await invoke()).enqueuedIds.length, expectedCount);
+            else await assert.rejects(invoke);
+            assert.equal(fixture.state().queue.length, expectedCount);
+            const probe = fixture.shellCalls.find(({ args }) => args.includes('--flat-playlist'));
+            assert.ok(probe, 'playlist action uses existing flat playlist service');
+            assert.equal(probe.args[probe.args.indexOf('--playlist-end') + 1], '500', 'playlist expansion is bounded');
+            assert.equal(fixture.downloadCalls.length, 0, 'paused playlist does not execute downloads');
+        }
+
+        const terminalCases = [
+            ['normal completion with late active cancellation', { cancelOnTerminal: true }, 'complete', 1],
+            ['executor throw with late active cancellation', { cancelOnTerminal: true, download: async () => { throw new Error('raw-secret executor failure'); } }, 'failed', 0],
+            ['exhausted timeout', { download: async () => ({ exitCode: 143, stdout: '', stderr: 'raw-secret execution timed out' }) }, 'failed', 0],
+            ['nonzero result', { download: async () => ({ exitCode: 1, stdout: '', stderr: 'ERROR: raw-secret' }) }, 'failed', 0],
+            ['missing output marker', { download: async () => ({ exitCode: 0, stdout: '', stderr: '' }) }, 'failed', 0],
+            ['invalid output metadata', { getFileInfo: async (url) => ({ ...fileInfo(url), isDirectory: true }) }, 'failed', 0],
+            ['missing output file', { getFileInfo: async () => { throw new Error('raw-secret missing output'); } }, 'failed', 0],
+            ['archive without path', { download: async () => ({ exitCode: 0, stdout: 'has already been recorded in the archive\n', stderr: '' }) }, 'failed', 0],
+            ['verified archive link', { library: [libraryEntry()], download: async () => ({ exitCode: 0, stdout: `[download] ${OUTPUT_PATH} has already been downloaded\n`, stderr: '' }) }, 'complete', 1],
+            ['invalid archive link', { library: [libraryEntry()], getFileInfo: async () => { throw new Error('raw-secret missing archive output'); }, download: async () => ({ exitCode: 0, stdout: `[download] ${OUTPUT_PATH} has already been downloaded\n`, stderr: '' }) }, 'failed', 1],
+        ];
+        for (const [label, options, status, libraryCount] of terminalCases) {
+            const fixture = make(options);
+            await fixture.activate();
+            const id = await enqueueViaPanel(fixture);
+            await until(() => fixture.state().queue[0]?.status === status, label);
+            assert.equal(fixture.state().library.length, libraryCount, label);
+            if (label === 'exhausted timeout') assert.equal(fixture.downloadCalls.length, 3, 'stalled timeout retries are bounded before terminal failure');
+            assertTerminalNotification(fixture, status);
+            const savedEntry = clone(fixture.state().queue[0]);
+            await fixture.send('cancel-download', { id });
+            assert.deepEqual(clone(fixture.state().queue[0]), savedEntry, 'late cancellation preserves terminal state');
+            const lastExecutor = fixture.downloadCalls.at(-1);
+            lastExecutor?.onData?.({ stream: 'stdout', data: '[Merger] raw-secret\n[download] 88.0% of 10MiB at 1MiB/s ETA 00:01\n' });
+            await tick();
+            assert.deepEqual(clone(fixture.state().queue[0]), savedEntry, 'settled callbacks cannot mutate terminal state');
+            assertTerminalNotification(fixture, status);
+        }
+
+        const deliveredFailure = make({ rejectNotification: true });
+        await deliveredFailure.activate();
+        await enqueueViaPanel(deliveredFailure);
+        await until(() => deliveredFailure.state().queue[0]?.status === 'complete', 'delivery rejection after completion');
+        await tick();
+        assertTerminalNotification(deliveredFailure, 'complete');
+        assert.equal(deliveredFailure.downloadCalls.length, 1, 'delivery rejection never retries a download');
+        assert.equal(deliveredFailure.state().library.length, 1, 'delivery rejection never rolls back library');
+        assert.ok(deliveredFailure.logs.every(({ text }) => !REQUEST_MARKERS.some((marker) => text.includes(marker))), 'delivery rejection logs are static and sanitized');
+
+        const retryPending = deferred();
+        const retry = make({ download: async (_opts, attempt) => attempt === 1
+            ? { exitCode: 143, stdout: '[download] 10.0% of 10MiB at 1MiB/s ETA 00:01\n', stderr: '' }
+            : retryPending.promise });
+        await retry.activate();
+        await enqueueViaPanel(retry);
+        await until(() => retry.downloadCalls.length === 2, 'bounded retry');
+        assert.equal(retry.notifications.length, 0, 'intermediate retry is silent');
+        retry.downloadCalls[0].onData?.({ stream: 'stdout', data: '[Merger] stale-attempt\nafter_move:filepath:/tmp/stale-attempt.mp4\n' });
+        assert.equal(retry.state().queue[0].status, 'downloading', 'prior attempt callback is fenced');
+        retryPending.resolve({ exitCode: 0, stdout: `after_move:filepath:${OUTPUT_PATH}\n`, stderr: '' });
+        await until(() => retry.state().queue[0]?.status === 'complete', 'retried completion');
+        assert.equal(retry.state().library[0].filePath, OUTPUT_PATH, 'stale retry marker cannot select final file');
+        assertTerminalNotification(retry, 'complete');
+
+        const cancelledMetadata = deferred();
+        const newAttempt = deferred();
+        let metadataAttempt = 0;
+        const retriedRequest = make({
+            download: async (_opts, attempt) => attempt === 1
+                ? { exitCode: 0, stdout: `after_move:filepath:${OUTPUT_PATH}\n`, stderr: '' }
+                : newAttempt.promise,
+            getFileInfo: async (url) => ++metadataAttempt === 1
+                ? cancelledMetadata.promise
+                : fileInfo(url),
+        });
+        await retriedRequest.activate();
+        const retriedId = await enqueueViaPanel(retriedRequest);
+        await until(() => retriedRequest.metadataCalls.length === 1, 'first request metadata');
+        await retriedRequest.send('cancel-download', { id: retriedId });
+        await retriedRequest.send('retry-download', { id: retriedId });
+        assert.equal(retriedRequest.state().queue[0].status, 'cancelled', 'retry waits for the active cancellation boundary');
+        cancelledMetadata.resolve(fileInfo());
+        await tick();
+        assert.equal(retriedRequest.notifications.length, 0);
+        await retriedRequest.send('retry-download', { id: retriedId });
+        await until(() => retriedRequest.downloadCalls.length === 2, 'new request with same queue id');
+        retriedRequest.downloadCalls[0].onData?.({ stream: 'stdout', data: '[Merger] stale-request\nafter_move:filepath:/tmp/stale-request.mp4\n' });
+        assert.equal(retriedRequest.state().queue[0].status, 'downloading', 'cancelled request cannot mutate a new active attempt with the same id');
+        newAttempt.resolve({ exitCode: 0, stdout: `after_move:filepath:${OUTPUT_PATH}\n`, stderr: '' });
+        await until(() => retriedRequest.state().queue[0]?.status === 'complete', 'new request completion');
+        assert.equal(retriedRequest.state().queue[0].id, retriedId);
+        assert.equal(retriedRequest.state().library.length, 1);
+        assert.equal(retriedRequest.state().library[0].filePath, OUTPUT_PATH);
+        assertTerminalNotification(retriedRequest, 'complete');
+
+        const restored = make({ queue: [queueEntry('complete'), queueEntry('failed', { id: 'restored-failure' })] });
+        await restored.activate();
+        assert.equal(restored.notifications.length, 0, 'restored terminal records are silent');
+        await restored.invokeHandler('clear-completed');
+        assert.equal(restored.state().queue.length, 0, 'legacy clear command removes every terminal entry');
+        const queued = make();
+        await queued.activate();
+        await queued.send('pause-queue');
+        const queuedId = await enqueueViaPanel(queued);
+        await queued.send('cancel-download', { id: queuedId });
+        assert.equal(queued.state().queue.length, 0);
+        assert.equal(queued.downloadCalls.length, 0);
+        assert.equal(queued.notifications.length, 0, 'queued cancellation is silent');
+
+        for (const drift of ['cancel', 'entry', 'request', 'reactivate']) {
+            const pendingMetadata = deferred();
+            const fixture = make({ getFileInfo: () => pendingMetadata.promise });
+            await fixture.activate();
+            const id = await enqueueViaPanel(fixture);
+            await until(() => fixture.metadataCalls.length === 1, 'awaited final metadata');
+            if (drift === 'cancel') await fixture.send('cancel-download', { id });
+            if (drift === 'entry') fixture.state().queue[0] = { ...fixture.state().queue[0], status: 'cancelled' };
+            if (drift === 'request') fixture.state().queue[0].request = requestSnapshot({ format: 'mp3' });
+            if (drift === 'reactivate') {
+                await fixture.deactivate();
+                await fixture.activate();
+            }
+            fixture.downloadCalls[0].onData?.({ stream: 'stdout', data: '[Merger] stale-finalization\n[download] 99.0% of 10MiB at 1MiB/s ETA 00:01\n' });
+            pendingMetadata.resolve(fileInfo());
+            await tick();
+            await tick();
+            assert.equal(fixture.state().library.length, 0, `${drift} during metadata prevents library mutation`);
+            assert.ok(fixture.state().queue.every(({ status }) => status !== 'complete'), `${drift} during metadata prevents completion`);
+            assert.equal(fixture.notifications.length, 0, `${drift} during metadata remains silent`);
+            if (drift === 'cancel') assert.equal(fixture.state().queue[0].status, 'cancelled');
+        }
+        console.log('OK: real-bundle action admission, ownership, terminal notification and cancellation fixtures');
+    } finally {
+        for (const fixture of fixtures) await fixture.deactivate();
+        await tick();
+        process.off('unhandledRejection', onUnhandled);
+    }
+    assert.deepEqual(unhandled, [], 'real-bundle fixtures must not create unhandled rejections');
+}
+
+await runContractFixtures();
 
 // ── Step 7: Source-level error parser cross-checks ──────────────────
 // These import directly from TypeScript source (resolved by tsx) as a

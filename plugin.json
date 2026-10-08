@@ -15,7 +15,9 @@
     "permissions": [
         "ui.sidebar",
         "ui.contextMenu",
-        "ui.notifications",
+        "actions.register",
+        "actions.invoke",
+        "notifications.emit",
         "ui.shortcuts",
         "ui.statusBar",
         "ui.webPanel",
@@ -35,6 +37,13 @@
     ],
     "shellCommands": ["yt-dlp", "ffmpeg"],
     "dependencies": {
+        "plugins": [
+            {
+                "id": "space.appos.core.notifications",
+                "minVersion": ">=1.0.0",
+                "required": true
+            }
+        ],
         "system": [
             {
                 "name": "yt-dlp",

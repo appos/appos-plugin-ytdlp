@@ -37,13 +37,14 @@
  * @module main
  */
 
-import type { PluginContext, DependencyStatus } from '@appos.space/plugin-types';
+import type { PluginContext, DependencyStatus, CommandOptions } from '@appos.space/plugin-types';
 
 import * as state from './core/state';
 import { initPaths, validateOutputDir } from './core/paths';
 import {
     initDownloader,
     setDownloadPanelOpen,
+    stopDownloader,
     resumeInterruptedQueue,
     enqueueAndProcess,
 } from './services/downloader';
@@ -52,17 +53,68 @@ import { registerLibraryPanel } from './panels/library-panel';
 import { registerWorkspace, applyIfFirstRun, WORKSPACE_ID } from './workspace/template';
 import { registerMenubar } from './menubar/menubar';
 import { registerSmartFolders } from './smart-folders/filters';
-import { isValidMediaUrl } from './core/security';
+import { isValidMediaUrl, sanitizeFilenameTemplate } from './core/security';
+import { probeUrl } from './services/metadata-service';
+import { probePlaylist } from './services/playlist-service';
 import { PANELS } from './constants';
 
 // ── Module-level disposable array ───────────────────────────────────
 
-/**
- * All cleanup handles collected during activation. Drained in reverse
- * order on deactivate. Each entry is a function (sync or async) that
- * tears down one subscription/registration.
- */
-const disposables: Array<() => void | Promise<void>> = [];
+// The installed SDK export predates these APIs; use the documented host contract.
+type ActionRisk = 'read' | 'write' | 'external';
+interface ActionDefinition {
+    id: string;
+    displayName: string;
+    risk: ActionRisk;
+    inputSchema: Record<string, unknown>;
+    outputSchema?: Record<string, unknown>;
+    visibility: Array<'palette' | 'api' | 'agent' | 'automation'>;
+}
+interface Actions {
+    register(definition: ActionDefinition, handler: (exec: { input: unknown }) => Promise<{ enqueuedIds: string[] }>): Promise<string>;
+    registerFromCommand(id: string, metadata: Partial<ActionDefinition> & { risk: ActionRisk }): Promise<string>;
+    unregister(token: string): Promise<void>;
+}
+interface Activation {
+    live: boolean;
+    stateReady: boolean;
+    pathsReady: boolean;
+    disposables: Array<() => void | Promise<void>>;
+}
+let currentActivation: Activation | null = null;
+let stateOwner: Activation | null = null;
+let activationTail: Promise<void> = Promise.resolve();
+
+function isCurrent(owner: Activation): boolean {
+    return owner.live && currentActivation === owner;
+}
+function assertCurrent(owner: Activation): void {
+    if (!isCurrent(owner)) throw new Error('yt-dlp activation is no longer active.');
+}
+async function disposeActivation(owner: Activation): Promise<void> {
+    while (owner.disposables.length) {
+        try { await owner.disposables.pop()?.(); }
+        catch { console.warn('[yt-dlp] Resource cleanup failed.'); }
+    }
+}
+async function trackRegistration(owner: Activation, pending: Promise<() => void | Promise<void>>): Promise<void> {
+    const dispose = await pending;
+    if (!isCurrent(owner)) {
+        await dispose();
+        assertCurrent(owner);
+    }
+    owner.disposables.push(dispose);
+}
+async function trackAction(owner: Activation, actions: Actions, pending: Promise<string>): Promise<void> {
+    const token = await pending;
+    if (typeof token !== 'string' || !token) throw new Error('Invalid action registration handle.');
+    const dispose = () => actions.unregister(token);
+    if (!isCurrent(owner)) {
+        await dispose();
+        assertCurrent(owner);
+    }
+    owner.disposables.push(dispose);
+}
 
 /**
  * Track whether yt-dlp was available at last check, so we can detect
@@ -92,6 +144,7 @@ function isYtDlpSatisfied(statuses: DependencyStatus[]): boolean {
 function handleDependencyStatus(
     ctx: PluginContext,
     statuses: DependencyStatus[],
+    allowResume = true,
 ): void {
     // Store the snapshot so downloader/panels can read it via state API
     state.setDependencyStatuses(statuses);
@@ -113,9 +166,9 @@ function handleDependencyStatus(
     // If yt-dlp just became available (was previously unavailable),
     // kick the resume queue so paused entries can start downloading.
     const nowAvailable = isYtDlpSatisfied(statuses);
-    if (nowAvailable && !wasYtDlpAvailable) {
+    if (allowResume && nowAvailable && !wasYtDlpAvailable) {
         void resumeInterruptedQueue().catch((err) => {
-            console.warn('[yt-dlp] resumeInterruptedQueue failed:', err);
+            console.warn('[yt-dlp] Queue restore failed.');
         });
     }
     wasYtDlpAvailable = nowAvailable;
@@ -132,20 +185,21 @@ function handleDependencyStatus(
  * @param tokenCleanup - Optional callback to invoke with a string token on dispose.
  */
 function trackDisposable(
+    owner: Activation,
     result: unknown,
     tokenCleanup?: (token: string) => void,
 ): void {
     if (typeof result === 'function') {
-        disposables.push(result as () => void);
+        owner.disposables.push(result as () => void);
     } else if (typeof result === 'string' && tokenCleanup) {
-        disposables.push(() => { tokenCleanup(result); });
+        owner.disposables.push(() => { tokenCleanup(result); });
     }
     // void/undefined/null → host auto-cleans, nothing to track
 }
 
 // ── Activation ──────────────────────────────────────────────────────
 
-async function activate(ctx: PluginContext): Promise<void> {
+async function activateOwned(ctx: PluginContext, owner: Activation): Promise<void> {
     // Reset transition tracker for fresh activation
     wasYtDlpAvailable = false;
 
@@ -154,117 +208,153 @@ async function activate(ctx: PluginContext): Promise<void> {
     // on 2Panez launch, activate() never ran at all — investigate
     // plugin registration, not plugin code.
     try {
-        void ctx.feedback.toast('yt-dlp plugin activated', { kind: 'info' });
+        void ctx.feedback.toast('yt-dlp plugin activated', { kind: 'info' }).catch(() => {});
     } catch { /* best effort */ }
 
-    // ── Steps 1-3: Non-blocking init ──────────────────────────────────
-    // State loading (cache.get) can HANG indefinitely — the host cache
-    // API sometimes never resolves, which previously blocked activate()
-    // from ever reaching workspace apply. Fire init as a background
-    // promise and let activate() race through to the UI steps.
-    //
-    // initDownloader / setDownloadPanelOpen are synchronous variable
-    // assignments — always safe inline.
-    initDownloader(ctx);
+    // Restore state and paths before exposing download admission.
+    initDownloader(ctx, () => isCurrent(owner) && owner.stateReady && owner.pathsReady);
     setDownloadPanelOpen(true);
 
-    // Background init: state + paths. Panels will show empty state until
-    // this completes, which is acceptable — visible-but-empty beats
-    // invisible-because-hung.
-    void (async () => {
-        try {
-            await state.initState(ctx);
-        } catch (err) {
-            console.error('[yt-dlp] initState failed (empty state):', err);
-            try {
-                void ctx.feedback.toast(
-                    `yt-dlp cache load failed: ${err instanceof Error ? err.message : String(err)}`,
-                    { kind: 'error' },
-                );
-            } catch { /* best effort */ }
+    // A held cache read must leave recovery UI/actions reachable. Reject stale reads
+    // before initState's Promise.all can mutate a newer activation's shared state.
+    const cache = Object.create(ctx.cache) as PluginContext['cache'];
+    Object.defineProperty(cache, 'get', { value: async (key: string) => {
+        let value: unknown = null;
+        try { value = await ctx.cache.get(key); }
+        catch {
+            assertCurrent(owner);
+            console.warn('[yt-dlp] Cache read failed; using empty state.');
         }
-        try {
-            await initPaths(ctx);
-        } catch (err) {
-            console.error('[yt-dlp] initPaths failed:', err);
+        assertCurrent(owner);
+        return value;
+    } });
+    Object.defineProperty(cache, 'set', { value: (key: string, value: unknown, options?: Parameters<PluginContext['cache']['set']>[2]) => stateOwner === owner
+        ? ctx.cache.set(key, value, options) : Promise.resolve(true) });
+    const stateCtx = Object.create(ctx) as PluginContext;
+    Object.defineProperty(stateCtx, 'cache', { value: cache });
+    stateOwner = owner;
+    void state.initState(stateCtx).then(() => {
+        if (!isCurrent(owner)) return;
+        owner.stateReady = true;
+        state.emitStateUpdate();
+        if (owner.pathsReady && state.isYtDlpAvailable()) {
+            void resumeInterruptedQueue().catch(() => { console.warn('[yt-dlp] Queue restore failed.'); });
         }
+    }).catch(() => {
+        if (isCurrent(owner)) console.warn('[yt-dlp] State initialization failed.');
+    });
+    const validateConfiguredOutput = (): void => {
         try {
-            void ctx.feedback.toast('yt-dlp state loaded', { kind: 'info' });
-        } catch { /* best effort */ }
-    })();
-    // ── Step 3b: Validate output directory ──────────────────────────
-    try {
-        let outputDir = (ctx.settings.get('outputDir') as string | null)?.trim() || '';
+            let outputDir = (ctx.settings.get('outputDir') as string | null)?.trim() || '';
 
-        // Migrate from legacy key if current is empty
-        if (!outputDir) {
-            const legacyDir = (ctx.settings.get('outputDirectory') as string | null)?.trim() || '';
-            if (legacyDir) {
-                outputDir = legacyDir;
+            // Migrate from legacy key if current is empty
+            if (!outputDir) {
+                const legacyDir = (ctx.settings.get('outputDirectory') as string | null)?.trim() || '';
+                if (legacyDir) {
+                    outputDir = legacyDir;
+                }
             }
-        }
 
-        const dirResult = validateOutputDir(outputDir);
-        if (dirResult.ok) {
-            ctx.settings.set('outputDir', dirResult.resolved);
-        } else if (outputDir) {
-            ctx.settings.set('outputDir', '');
-            // void — never await toast during activation (host may never resolve)
-            void ctx.feedback.toast(
-                'Download directory is invalid \u2014 please set an absolute path in plugin settings.',
-                { kind: 'warning' },
-            );
-            ctx.settings.openUI();
-        } else {
-            // void — never await toast during activation (host may never resolve)
-            void ctx.feedback.toast(
-                'Please set your download directory in plugin settings before downloading.',
-                { kind: 'warning' },
-            );
-            ctx.settings.openUI();
+            const dirResult = validateOutputDir(outputDir);
+            if (dirResult.ok) {
+                ctx.settings.set('outputDir', dirResult.resolved);
+            } else if (outputDir) {
+                ctx.settings.set('outputDir', '');
+                // void — never await toast during activation (host may never resolve)
+                void ctx.feedback.toast(
+                    'Download directory is invalid \u2014 please set an absolute path in plugin settings.',
+                    { kind: 'warning' },
+                ).catch(() => {});
+                ctx.settings.openUI();
+            } else {
+                // void — never await toast during activation (host may never resolve)
+                void ctx.feedback.toast(
+                    'Please set your download directory in plugin settings before downloading.',
+                    { kind: 'warning' },
+                ).catch(() => {});
+                ctx.settings.openUI();
+            }
+        } catch (err) {
+            console.warn('[yt-dlp] Output directory validation failed:');
+            // Non-fatal -- user can configure later
         }
-    } catch (err) {
-        console.warn('[yt-dlp] Output directory validation failed:', err);
-        // Non-fatal -- user can configure later
+    };
+    // The host has no home API today; fence any future asynchronous home probe too.
+    const pathsCtx = Object.create(ctx) as PluginContext;
+    const fileOps = Object.create(ctx.fileOps) as PluginContext['fileOps'] & { home?: () => Promise<string> };
+    const home = (ctx.fileOps as unknown as { home?: () => Promise<string> }).home;
+    if (typeof home === 'function') {
+        Object.defineProperty(fileOps, 'home', { value: async () => {
+            const result = await home.call(ctx.fileOps);
+            assertCurrent(owner);
+            return result;
+        } });
     }
-
+    Object.defineProperty(pathsCtx, 'fileOps', { value: fileOps });
+    void initPaths(pathsCtx).then(() => {
+        if (!isCurrent(owner)) return;
+        owner.pathsReady = true;
+        validateConfiguredOutput();
+        if (owner.stateReady && state.isYtDlpAvailable()) {
+            void resumeInterruptedQueue().catch(() => { console.warn('[yt-dlp] Queue restore failed.'); });
+        }
+    }).catch(() => {
+        if (isCurrent(owner)) console.warn('[yt-dlp] Path initialization failed.');
+    });
     // ── Step 4: Register webview panels ─────────────────────────────
     // Each returns a disposer. Downloader is already ready.
     try {
-        disposables.push(await registerDownloadPanel(ctx));
+        await trackRegistration(owner, registerDownloadPanel(ctx));
     } catch (err) {
-        console.error('[yt-dlp] registerDownloadPanel failed:', err);
+        console.error('[yt-dlp] registerDownloadPanel failed:');
         // Continue -- library panel and other modules can still function
     }
+    assertCurrent(owner);
 
     try {
-        disposables.push(await registerLibraryPanel(ctx));
+        await trackRegistration(owner, registerLibraryPanel(ctx));
     } catch (err) {
-        console.error('[yt-dlp] registerLibraryPanel failed:', err);
+        console.error('[yt-dlp] registerLibraryPanel failed:');
     }
+
+    assertCurrent(owner);
 
     // ── Step 5: Register workspace template ─────────────────────────
     try {
-        disposables.push(await registerWorkspace(ctx));
+        await trackRegistration(owner, registerWorkspace(ctx));
     } catch (err) {
-        console.error('[yt-dlp] registerWorkspace failed:', err);
+        console.error('[yt-dlp] registerWorkspace failed:');
     }
+
+    assertCurrent(owner);
 
     // ── Step 6: Register menubar ────────────────────────────────────
     try {
-        disposables.push(await registerMenubar(ctx));
+        await trackRegistration(owner, registerMenubar(ctx));
     } catch (err) {
-        console.error('[yt-dlp] registerMenubar failed:', err);
+        console.error('[yt-dlp] registerMenubar failed:');
     }
+
+    assertCurrent(owner);
 
     // ── Step 7: Register smart folders ──────────────────────────────
     try {
-        disposables.push(await registerSmartFolders(ctx));
+        await trackRegistration(owner, registerSmartFolders(ctx));
     } catch (err) {
-        console.error('[yt-dlp] registerSmartFolders failed:', err);
+        console.error('[yt-dlp] registerSmartFolders failed:');
     }
 
+    assertCurrent(owner);
+
     // ── Step 8: Register commands ───────────────────────────────────
+    const registerCommand = (id: string, definition: CommandOptions) => ctx.commands.register(id, {
+        ...definition,
+        handler: async () => {
+            assertCurrent(owner);
+            await definition.handler();
+            assertCurrent(owner);
+        },
+    });
     // commands.register() returns void per the SDK type contract
     // (CommandsAPI.register → void). The host auto-cleans plugin commands
     // on unload. We still normalize any unexpected return value into
@@ -272,20 +362,20 @@ async function activate(ctx: PluginContext): Promise<void> {
     // an unregister handle.
 
     try {
-        const r1 = ctx.commands.register('recheck-dependencies', {
+        const r1 = registerCommand('recheck-dependencies', {
             title: 'Re-check Dependencies',
             icon: 'arrow.triangle.2.circlepath',
             handler: async () => {
                 await ctx.lifecycle.recheckDependencies();
             },
         });
-        trackDisposable(r1);
+        trackDisposable(owner, r1);
     } catch (err) {
-        console.warn('[yt-dlp] Failed to register recheck-dependencies command:', err);
+        throw new Error('yt-dlp command registration failed.');
     }
 
     try {
-        const r2 = ctx.commands.register('open-download-panel', {
+        const r2 = registerCommand('open-download-panel', {
             title: 'Open yt-dlp Downloader',
             icon: 'arrow.down.circle',
             handler: async () => {
@@ -295,23 +385,25 @@ async function activate(ctx: PluginContext): Promise<void> {
                 // when the user has a different workspace selected.
                 try {
                     await ctx.workspaces.apply(WORKSPACE_ID);
+                    assertCurrent(owner);
                 } catch (err) {
-                    console.warn('[yt-dlp] workspaces.apply failed in open-download-panel:', err);
+                    console.warn('[yt-dlp] workspaces.apply failed in open-download-panel:');
                 }
                 try {
+                    assertCurrent(owner);
                     ctx.ui.showPaneTab(PANELS.DOWNLOAD, { title: 'Downloads', pane: 'left' });
                 } catch {
                     // Best effort — workspace apply already surfaced the panel
                 }
             },
         });
-        trackDisposable(r2);
+        trackDisposable(owner, r2);
     } catch (err) {
-        console.warn('[yt-dlp] Failed to register open-download-panel command:', err);
+        throw new Error('yt-dlp command registration failed.');
     }
 
     try {
-        const r3 = ctx.commands.register('open-library-panel', {
+        const r3 = registerCommand('open-library-panel', {
             title: 'Open yt-dlp Library',
             icon: 'books.vertical',
             handler: async () => {
@@ -320,23 +412,25 @@ async function activate(ctx: PluginContext): Promise<void> {
                 // download-panel command above).
                 try {
                     await ctx.workspaces.apply(WORKSPACE_ID);
+                    assertCurrent(owner);
                 } catch (err) {
-                    console.warn('[yt-dlp] workspaces.apply failed in open-library-panel:', err);
+                    console.warn('[yt-dlp] workspaces.apply failed in open-library-panel:');
                 }
                 try {
+                    assertCurrent(owner);
                     ctx.ui.showPaneTab(PANELS.LIBRARY, { title: 'Library', pane: 'right' });
                 } catch {
                     // Best effort — workspace apply already surfaced the panel
                 }
             },
         });
-        trackDisposable(r3);
+        trackDisposable(owner, r3);
     } catch (err) {
-        console.warn('[yt-dlp] Failed to register open-library-panel command:', err);
+        throw new Error('yt-dlp command registration failed.');
     }
 
     try {
-        const r4 = ctx.commands.register('clear-completed', {
+        const r4 = registerCommand('clear-completed', {
             title: 'Clear Completed Downloads',
             icon: 'xmark.circle',
             handler: () => {
@@ -351,19 +445,20 @@ async function activate(ctx: PluginContext): Promise<void> {
                 }
             },
         });
-        trackDisposable(r4);
+        trackDisposable(owner, r4);
     } catch (err) {
-        console.warn('[yt-dlp] Failed to register clear-completed command:', err);
+        throw new Error('yt-dlp command registration failed.');
     }
 
     try {
-        const r5 = ctx.commands.register('paste-and-download', {
+        const r5 = registerCommand('paste-and-download', {
             title: 'Paste & Download',
             icon: 'doc.on.clipboard',
             // shortcut deferred to v1.1 (epic scope: no keyboard shortcuts in v1)
             handler: async () => {
                 try {
                     const clipText = await ctx.clipboard.read();
+                    assertCurrent(owner);
                     if (!clipText) {
                         await ctx.feedback.toast('Clipboard is empty.', { kind: 'warning' });
                         return;
@@ -383,40 +478,42 @@ async function activate(ctx: PluginContext): Promise<void> {
                         quality: settings.defaultQuality,
                         outputDir: settings.outputDir,
                         filenameTemplate: settings.filenameTemplate || '%(title)s.%(ext)s',
-                    });
+                    }, () => isCurrent(owner));
+                    assertCurrent(owner);
                     if (ids.length > 0) {
                         await ctx.feedback.toast('Download started from clipboard.', { kind: 'info' });
                     }
                 } catch (err) {
-                    console.warn('[yt-dlp] paste-and-download failed:', err);
+                    assertCurrent(owner);
+                    console.warn('[yt-dlp] paste-and-download failed.');
                     await ctx.feedback.toast('Failed to read clipboard.', { kind: 'warning' });
                 }
             },
         });
-        trackDisposable(r5);
+        trackDisposable(owner, r5);
     } catch (err) {
-        console.warn('[yt-dlp] Failed to register paste-and-download command:', err);
+        throw new Error('yt-dlp command registration failed.');
     }
 
     // ── Step 9: Wire dependency status subscription ─────────────────
     // Subscribe BEFORE querying so we catch any in-flight updates.
     try {
         const depDispose = ctx.lifecycle.onDependencyStatusChanged((statuses) => {
-            handleDependencyStatus(ctx, statuses);
+            if (isCurrent(owner)) handleDependencyStatus(ctx, statuses, owner.stateReady && owner.pathsReady);
         });
         // The API may return a disposer function or a string token
         if (typeof depDispose === 'function') {
-            disposables.push(depDispose);
+            owner.disposables.push(depDispose);
         } else if (typeof depDispose === 'string') {
             // Token-based unsubscription -- wrap for uniform cleanup
-            disposables.push(() => {
+            owner.disposables.push(() => {
                 try {
                     (ctx.lifecycle as any).offDependencyStatusChanged?.(depDispose);
                 } catch { /* best effort */ }
             });
         }
     } catch (err) {
-        console.warn('[yt-dlp] onDependencyStatusChanged not available:', err);
+        console.warn('[yt-dlp] onDependencyStatusChanged not available:');
     }
 
     // ── Step 10: Initial dependency snapshot ─────────────────────────
@@ -426,6 +523,7 @@ async function activate(ctx: PluginContext): Promise<void> {
     let initialYtDlpAvailable = false;
     try {
         const initialDeps = await ctx.lifecycle.getDependencyStatus();
+        assertCurrent(owner);
         // Store + broadcast without triggering resume (wasYtDlpAvailable
         // is false, so handleDependencyStatus would resume -- we skip it
         // and handle resume explicitly in step 12).
@@ -443,8 +541,94 @@ async function activate(ctx: PluginContext): Promise<void> {
         initialYtDlpAvailable = isYtDlpSatisfied(initialDeps);
         wasYtDlpAvailable = initialYtDlpAvailable;
     } catch (err) {
-        console.warn('[yt-dlp] getDependencyStatus() failed -- dependency state unknown:', err);
+        console.warn('[yt-dlp] getDependencyStatus() failed -- dependency state unknown:');
     }
+
+    assertCurrent(owner);
+
+    const actions = (ctx as unknown as { actions: Actions }).actions;
+    const notifications = (ctx as unknown as { notifications?: { emit?: unknown } }).notifications;
+    if (!notifications || typeof notifications.emit !== 'function') {
+        throw new Error('yt-dlp notifications API is unavailable.');
+    }
+    if (!actions || typeof actions.register !== 'function' || typeof actions.registerFromCommand !== 'function' || typeof actions.unregister !== 'function') {
+        throw new Error('yt-dlp actions API is unavailable.');
+    }
+    const commandActions: Array<[string, string, ActionRisk]> = [
+        ['recheck-dependencies', 'Re-check Dependencies', 'read'],
+        ['open-download-panel', 'Open yt-dlp Downloader', 'read'],
+        ['open-library-panel', 'Open yt-dlp Library', 'read'],
+        ['clear-completed', 'Clear Completed Downloads', 'write'],
+        ['paste-and-download', 'Paste & Download', 'external'],
+    ];
+    for (const [id, displayName, risk] of commandActions) {
+        assertCurrent(owner);
+        await trackAction(owner, actions, actions.registerFromCommand(id, {
+            id, displayName, risk, visibility: ['palette', 'api'],
+        }));
+    }
+    const formats = ['best', 'mp4', 'webm', 'mp3', 'm4a', 'bestaudio'];
+    const qualities = ['best', '2160p', '1440p', '1080p', '720p', '480p', '360p'];
+    await trackAction(owner, actions, actions.register({
+        id: 'downloadUrl',
+        displayName: 'Download URL',
+        risk: 'external',
+        visibility: ['palette', 'api', 'agent', 'automation'],
+        inputSchema: {
+            type: 'object', additionalProperties: false, required: ['url'],
+            properties: {
+                url: { type: 'string', minLength: 1 },
+                format: { type: 'string', enum: formats },
+                quality: { type: 'string', enum: qualities },
+            },
+        },
+        outputSchema: {
+            type: 'object', additionalProperties: false, required: ['enqueuedIds'],
+            properties: { enqueuedIds: { type: 'array', minItems: 1, items: { type: 'string' } } },
+        },
+    }, async (exec) => {
+        assertCurrent(owner);
+        const input = exec.input;
+        if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid download input.');
+        const value = input as Record<string, unknown>;
+        if (Object.keys(value).some((key) => !['url', 'format', 'quality'].includes(key)) ||
+            typeof value.url !== 'string' || !isValidMediaUrl(value.url).ok ||
+            ('format' in value && (typeof value.format !== 'string' || !formats.includes(value.format))) ||
+            ('quality' in value && (typeof value.quality !== 'string' || !qualities.includes(value.quality)))) {
+            throw new Error('Invalid download input.');
+        }
+        try {
+            const settings = state.getSettingsSnapshot();
+            const format = value.format as string | undefined ?? settings.defaultFormat;
+            const quality = value.quality as string | undefined ?? settings.defaultQuality;
+            const template = settings.filenameTemplate || '%(title)s.%(ext)s';
+            if (!owner.stateReady || !owner.pathsReady || !state.isYtDlpAvailable() || !validateOutputDir(settings.outputDir).ok ||
+                !sanitizeFilenameTemplate(template).ok || !formats.includes(format) || !qualities.includes(quality)) {
+                throw new Error('Download request could not be accepted.');
+            }
+            const options = { format, quality, outputDir: settings.outputDir, filenameTemplate: template, proxyUrl: settings.proxyUrl };
+            const probe = await probeUrl(ctx, value.url);
+            assertCurrent(owner);
+            if (probe.kind === 'error') throw new Error('Download request could not be accepted.');
+            let urls: string | string[] = value.url;
+            if (probe.kind === 'playlist') {
+                if (probe.estimatedCount > 500) throw new Error('Download request could not be accepted.');
+                const playlist = await probePlaylist(ctx, probe.playlistUrl, { maxEntries: 500 });
+                assertCurrent(owner);
+                if (playlist.kind !== 'ok' || playlist.result.totalCount > 500 || playlist.result.entries.length > 500 || !playlist.result.entries.length) {
+                    throw new Error('Download request could not be accepted.');
+                }
+                urls = playlist.result.entries.map((entry) => entry.url);
+            }
+            const enqueuedIds = await enqueueAndProcess(urls, options, () => isCurrent(owner));
+            assertCurrent(owner);
+            if (!enqueuedIds.length) throw new Error('Download request could not be accepted.');
+            return { enqueuedIds };
+        } catch {
+            throw new Error('Download request could not be accepted.');
+        }
+    }));
+    assertCurrent(owner);
 
     // ── Step 11: Apply workspace on activation ──────────────────────
     // Always apply the yt-dlp workspace on activation so the user sees
@@ -460,20 +644,21 @@ async function activate(ctx: PluginContext): Promise<void> {
     // auto-applying the workspace on every launch is the least surprising
     // behavior for a flagship downloader plugin.
     try {
-        void ctx.feedback.toast('yt-dlp reached Step 11 (applying workspace)', { kind: 'info' });
+        void ctx.feedback.toast('yt-dlp reached Step 11 (applying workspace)', { kind: 'info' }).catch(() => {});
     } catch { /* best effort */ }
     try {
         await ctx.workspaces.apply(WORKSPACE_ID);
+        assertCurrent(owner);
         try {
-            void ctx.feedback.toast('yt-dlp workspace applied', { kind: 'success' });
+            void ctx.feedback.toast('yt-dlp workspace applied', { kind: 'success' }).catch(() => {});
         } catch { /* best effort */ }
     } catch (err) {
-        console.warn('[yt-dlp] workspaces.apply on activation failed:', err);
+        console.warn('[yt-dlp] workspaces.apply on activation failed:');
         try {
             void ctx.feedback.toast(
                 `yt-dlp workspace apply FAILED: ${err instanceof Error ? err.message : String(err)}`,
                 { kind: 'error' },
-            );
+            ).catch(() => {});
         } catch { /* best effort */ }
         // Fall back to the legacy first-run gate — if workspace is not yet
         // registered, applyIfFirstRun is a no-op anyway.
@@ -482,12 +667,14 @@ async function activate(ctx: PluginContext): Promise<void> {
         } catch { /* best effort */ }
     }
 
+    assertCurrent(owner);
+
     // ── Step 12: Resume interrupted queue ────────────────────────────
     // Now that the workspace is applied and panels are visible, resume
     // any interrupted downloads if yt-dlp is available.
-    if (initialYtDlpAvailable) {
+    if (initialYtDlpAvailable && owner.stateReady && owner.pathsReady) {
         void resumeInterruptedQueue().catch((err) => {
-            console.warn('[yt-dlp] resumeInterruptedQueue failed:', err);
+            console.warn('[yt-dlp] Queue restore failed.');
         });
     }
 
@@ -495,29 +682,29 @@ async function activate(ctx: PluginContext): Promise<void> {
     // events.subscribe returns a string token (confirmed in fn-2.14).
     try {
         const quitToken = ctx.events.subscribe('app.willQuit', async () => {
-            await state.flushPersistedState();
+            if (isCurrent(owner)) await state.flushPersistedState();
         });
         if (typeof quitToken === 'string') {
-            disposables.push(() => { ctx.events.unsubscribe(quitToken); });
+            owner.disposables.push(() => { ctx.events.unsubscribe(quitToken); });
         } else if (typeof quitToken === 'function') {
-            disposables.push(quitToken as () => void);
+            owner.disposables.push(quitToken as () => void);
         }
     } catch (err) {
-        console.warn('[yt-dlp] Failed to subscribe to app.willQuit:', err);
+        console.warn('[yt-dlp] Failed to subscribe to app.willQuit:');
     }
 
     // ── Step 14: Settings change listener ───────────────────────────
     // Broadcasts settings-update to all panels when any setting changes.
     try {
         const settingsResult = ctx.settings.onChange((_key, _newValue, _oldValue) => {
-            state.emitSettingsUpdate();
+            if (isCurrent(owner)) state.emitSettingsUpdate();
         });
         // Normalize: SDK declares string token return, but handle function
         // defensively (same pattern as lifecycle/events subscriptions).
         if (typeof settingsResult === 'function') {
-            disposables.push(settingsResult as () => void);
+            owner.disposables.push(settingsResult as () => void);
         } else if (typeof settingsResult === 'string') {
-            disposables.push(() => { ctx.settings.offChange(settingsResult); });
+            owner.disposables.push(() => { ctx.settings.offChange(settingsResult); });
         }
     } catch (err) {
         // SDK may not support onChange at runtime -- log once and continue.
@@ -529,24 +716,53 @@ async function activate(ctx: PluginContext): Promise<void> {
 
 // ── Deactivation ────────────────────────────────────────────────────
 
-async function deactivate(): Promise<void> {
-    // Drain all disposables in reverse order with per-item try/catch
-    // so one bad dispose never blocks the rest
-    while (disposables.length) {
-        const d = disposables.pop();
-        try {
-            await d?.();
-        } catch (err) {
-            console.error('[yt-dlp] Dispose error:', err);
+async function activate(ctx: PluginContext): Promise<void> {
+    const previous = currentActivation;
+    if (previous) previous.live = false;
+    stopDownloader();
+    const owner: Activation = { live: true, stateReady: false, pathsReady: false, disposables: [] };
+    currentActivation = owner;
+    const preceding = activationTail;
+    const pending = (async () => {
+        await preceding;
+        if (previous) {
+            await disposeActivation(previous);
+            if (stateOwner === previous) {
+                try { await state.flushPersistedState(); }
+                catch { console.warn('[yt-dlp] Previous activation state flush failed.'); }
+            }
         }
-    }
+        assertCurrent(owner);
+        try {
+            await activateOwned(ctx, owner);
+            assertCurrent(owner);
+        } catch {
+            owner.live = false;
+            if (currentActivation === owner) {
+                currentActivation = null;
+                stopDownloader();
+            }
+            await disposeActivation(owner);
+            throw new Error('yt-dlp activation failed.');
+        }
+    })();
+    activationTail = pending.catch(() => {});
+    return pending;
+}
 
-    // Final state flush -- ensures any pending debounced writes land
-    try {
-        await state.flushPersistedState();
-    } catch (err) {
-        console.error('[yt-dlp] Final flushPersistedState failed:', err);
-    }
+async function deactivate(): Promise<void> {
+    const owner = currentActivation;
+    currentActivation = null;
+    if (!owner) return;
+    owner.live = false;
+    stopDownloader();
+    const cleanup = (async () => {
+        await disposeActivation(owner);
+        try { await state.flushPersistedState(); }
+        catch { console.warn('[yt-dlp] Final state flush failed.'); }
+    })();
+    activationTail = Promise.all([activationTail, cleanup]).then(() => {}, () => {});
+    await cleanup;
 }
 
 // ── globalThis assignment ───────────────────────────────────────────
