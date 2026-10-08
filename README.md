@@ -20,12 +20,19 @@
 
 ## Requirements
 
-- **AppOS (2Panez)** v2.4.0 or later
-- **macOS** 13.0 or later (Ventura+)
-- **yt-dlp** (required) -- install via Homebrew: `brew install yt-dlp`
-- **ffmpeg** (optional) -- install via Homebrew: `brew install ffmpeg`
+- **AppOS** compatible with [the runtime manifest](plugin.json) (`minHostVersion` is currently `1.0.0`). The current AppOS direct-distribution preparation targets Apple Silicon and macOS 14 or later; see the [AppOS User Guide](https://github.com/acebytes/AppOS-Desktop/blob/main/Sources/TwoPanez/Resources/UserGuide.md) for host requirements and release status.
+- **yt-dlp** (required), version `2024.08.06` or later -- Homebrew installation hint: `brew install yt-dlp`
+- **ffmpeg** (optional), version `6.0` or later -- Homebrew installation hint: `brew install ffmpeg`
 
-Dependencies are managed by the host's fn-50 system. If yt-dlp or ffmpeg is missing, a Dependency Issues panel appears in the sidebar with install hints and clickable links. The plugin enters degraded mode (banner shown, downloads blocked) until yt-dlp is available.
+The current `space.appos.ytdlp` 1.2.0 plugin uses separately installed tools through `shell.execute`. It bundles neither yt-dlp nor ffmpeg. You own installation and updates: run the Homebrew hints separately in Terminal, or follow the [yt-dlp installation guide](https://github.com/yt-dlp/yt-dlp#installation) and [ffmpeg download guide](https://ffmpeg.org/download.html). AppOS does not install Homebrew, execute these hints, or upgrade its packages. Updating the plugin does not update either external tool.
+
+The host checks `yt-dlp --version` and `ffmpeg -version` on activation. **Dependency Issues** displays unsatisfied status and installation guidance. After installing or updating a tool, use its **Re-check** button or the plugin's **Re-check Dependencies** command. AppOS checks standard tool locations, including `/opt/homebrew/bin` and `/usr/local/bin`; a tool found only through your custom Terminal PATH may not be found by AppOS. A permission-denied status needs permission diagnosis rather than another installation.
+
+Unsatisfied required yt-dlp keeps the Downloads and Library UI visible in the host's degraded state, while yt-dlp execution and downloads are blocked until a successful re-check. Missing optional ffmpeg alone does not cause that required-dependency state, although its unsatisfied status can still appear in a banner. Conversion/merge-dependent form choices are disabled. Supported downloader requests can fall back to native audio or a single pre-muxed video stream; the source must offer a compatible stream, so the requested container or quality is not guaranteed.
+
+Local dependency checks do not need a network connection. Catalog access, tool installation downloads, metadata/playlist probes, and remote media downloads do. Restore connectivity and retry a failed online operation; re-check dependencies if local tools also changed. An offline source failure does not prove that a local binary is missing.
+
+Current consent covers plugin permissions and the `yt-dlp`/`ffmpeg` command allowlist; neither `brew` nor `which` is allowed. New permissions or allowlisted commands on a plugin update can require approval again. External tool bytes come from your separate installation, outside the signed plugin ZIP, and are not pinned by plugin-bundle verification. Homebrew updates do not use the sidecar executable-hash consent flow described below.
 
 ## Installation
 
@@ -44,7 +51,7 @@ Restart AppOS to load the plugin.
 
 ## How it works (for plugin developers)
 
-This plugin is the canonical reference for the AppOS Plugin API. Every pattern listed below is production-tested and commented.
+This plugin provides source examples of the AppOS Plugin API patterns below. The pending exact-artifact release checks are described in [release-staging](release-staging/README.md#executable-policy-and-pending-launch-proof); source examples do not establish current native or production acceptance.
 
 | Pattern | Files |
 |---------|-------|
@@ -63,6 +70,14 @@ This plugin is the canonical reference for the AppOS Plugin API. Every pattern l
 | Versioned message protocol (v:1 discriminated unions) | `src/types/webview-messages.ts`, `webview/shared/messages.js` |
 | Degraded-state banner (accessible, auto-hides on satisfied) | `webview/shared/degraded-banner.js` |
 | Keyed list rendering with DOM diffing | `webview/shared/ui-helpers.js` |
+
+### Current launch gaps and future bundled direction
+
+The inspected 1.2.0 baseline at `ba0bf623805104f21ee3c6d4e052a05756b74e46` registers five legacy commands, no public actions, and no runtime completion/failure notifications. The required six public actions (including `downloadUrl`) and notification contract remain pending in [fn-201's source repair](https://github.com/acebytes/AppOS-Desktop/blob/main/.flow/specs/fn-201-repair-yt-dlp-launch-action-and.md). Panel status messages and declared permissions are not runtime notification or action-registration proof. [fn-165.9](https://github.com/acebytes/AppOS-Desktop/blob/main/.flow/tasks/fn-165-ship-the-9-wave-plugin-ecosystem-sdk.9.md) still owns reviewed exact-artifact, native and final release evidence after that repair.
+
+[fn-202](https://github.com/acebytes/AppOS-Desktop/blob/main/.flow/specs/fn-202-future-bundled-yt-dlp-sidecar-migration.md) captures a **deferred, non-launch** migration to a pinned yt-dlp executable inside the signed plugin artifact. It requires separate owner decisions and a new implementation plan for the invocation adapter, provenance/checksums, SBOM, licenses/NOTICE, architectures, executable modes, size, Developer ID signing/notarization, security updates, state compatibility, parity, fallback and rollback. No bundled tool or sidecar migration has shipped from this documentation work; ffmpeg remains external and optional pending its own distribution decision.
+
+The future direction uses the host's existing plugin-bundle executable containment and identity verification. First-spawn and changed-executable-hash consent apply to that future sidecar, not today's Homebrew shell path. Bundling yt-dlp would remove its local installation prerequisite, but would not make catalog or remote media retrieval work offline. Fn-202's plan review does not authorize implementation, publication or release sign-off.
 
 ## Architecture
 

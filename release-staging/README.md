@@ -80,3 +80,76 @@ endpoints, replay claims, or write publication status.
 
 Task `.8` tests only hermetic or disposable adapters. The production seed is
 owned by task `.9`; do not use this wrapper to perform an unreviewed live run.
+
+## Executable policy and pending launch proof
+
+The inspected runtime baseline is `space.appos.ytdlp` 1.2.0 at
+`ba0bf623805104f21ee3c6d4e052a05756b74e46`, with catalog slug
+`space-appos-ytdlp`. Its artifact contains neither yt-dlp nor ffmpeg, and it
+registers no sidecar. Required external yt-dlp has minimum `2024.08.06`;
+external ffmpeg has minimum `6.0` and is optional. Runtime execution uses
+`shell.execute` and the `yt-dlp`/`ffmpeg` allowlist. The operator/user owns
+tool installation and updates outside the plugin artifact; the Homebrew
+hints are `brew install yt-dlp` and `brew install ffmpeg`. AppOS does not
+execute those hints or upgrade packages. Plugin ZIP/signature verification
+does not pin external tool bytes, and Homebrew updates do not participate in
+sidecar executable-hash consent. Permission/command additions on a plugin
+update can require renewed plugin approval.
+
+Host lifecycle probes and **Re-check Dependencies** refresh tool status.
+Missing or unsatisfied required yt-dlp retains UI in degraded state but blocks
+yt-dlp execution/downloads; denied permission requires its own diagnosis.
+Optional ffmpeg absence alone is not required-dependency degraded state,
+although the UI can display its unsatisfied status. Conversion/merge choices
+are limited, with native audio or single pre-muxed video fallback where the
+source supports it; neither requested container nor quality is guaranteed.
+Local dependency probes can run offline. Catalog access, installation
+downloads and remote media operations require connectivity and separate
+recovery checks; an offline failure is not proof of a missing local tool.
+
+At this baseline there are five legacy commands, no public action
+registrations or `downloadUrl`, and no runtime completion/failure notification
+emissions. [Fn-201](https://github.com/acebytes/AppOS-Desktop/blob/main/.flow/specs/fn-201-repair-yt-dlp-launch-action-and.md)
+owns the pending source repair. The release candidate still must prove all six
+qualified public actions:
+
+```text
+space.appos.ytdlp:recheck-dependencies
+space.appos.ytdlp:open-download-panel
+space.appos.ytdlp:open-library-panel
+space.appos.ytdlp:clear-completed
+space.appos.ytdlp:paste-and-download
+space.appos.ytdlp:downloadUrl
+```
+
+Required runtime notifications use categories `download.complete` and
+`download.failed`, titles **Download complete** and **Download failed**, and
+thread `space.appos.ytdlp.downloads`. Canceled downloads must emit no
+notification and retries must not duplicate delivery. No notification
+definition registration is required or observed. Manifest permissions,
+legacy commands, panel messages or passing staging checks do not prove these
+runtime requirements.
+
+[Fn-165.9](https://github.com/acebytes/AppOS-Desktop/blob/main/.flow/tasks/fn-165-ship-the-9-wave-plugin-ecosystem-sdk.9.md)
+owns current exact-ZIP, native and production convergence proof. Before
+production preflight/apply it requires accepted deployed fn-159.3/.5 and
+fn-161.6 cleanup evidence; accepted final fn-195.8/.9 receipts also gate task
+completion. Its reviewed candidate must pass exact unrepacked-ZIP
+install/activation smoke in a disposable macOS profile, dependency-present
+and missing-tool cases, offline/recovery checks and cleanup. Use VM images
+without the tools for absence cases; never rename, uninstall or alter the
+operator's Homebrew tools. Staging output and this documentation award no
+native, publication, task-completion or release acceptance.
+
+[Fn-202](https://github.com/acebytes/AppOS-Desktop/blob/main/.flow/specs/fn-202-future-bundled-yt-dlp-sidecar-migration.md)
+records the deferred bundled yt-dlp direction, separate from current launch
+work. Owner decisions and fresh implementation planning must settle pinned
+upstream inputs/checksums, provenance/SBOM, licenses/NOTICE, architectures,
+executable modes, size, signing/notarization, typed invocation/lifecycle,
+consent, security maintenance, parity, state migration and rollback before
+implementation. The future bundle-contained sidecar would use existing
+containment and identity verification, including first-spawn and changed-hash
+consent. ffmpeg remains external pending its own distribution decision.
+Bundling yt-dlp would not make remote media or catalog operations work
+offline. This README adds no binary, sidecar registration, permission change
+or publication authorization.
