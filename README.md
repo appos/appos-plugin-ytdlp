@@ -51,7 +51,7 @@ Restart AppOS to load the plugin.
 
 ## How it works (for plugin developers)
 
-This plugin provides source examples of the AppOS Plugin API patterns below. The pending exact-artifact release checks are described in [release-staging](release-staging/README.md#executable-policy-and-pending-launch-proof); source examples do not establish current native or production acceptance.
+This plugin provides source examples of the AppOS Plugin API patterns below. The pending exact-artifact release checks are described in [release-staging](https://github.com/appos/appos-plugin-ytdlp/blob/main/release-staging/README.md#executable-policy-and-pending-launch-proof); source examples do not establish current native or production acceptance.
 
 | Pattern | Files |
 |---------|-------|
