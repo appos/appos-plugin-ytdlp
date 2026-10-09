@@ -83,7 +83,7 @@ owned by task `.9`; do not use this wrapper to perform an unreviewed live run.
 
 ## Executable policy and pending launch proof
 
-The inspected runtime baseline is `space.appos.ytdlp` 1.2.0 at
+The historical runtime baseline, inspected on 2026-10-08, is `space.appos.ytdlp` 1.2.0 at
 `ba0bf623805104f21ee3c6d4e052a05756b74e46`, with catalog slug
 `space-appos-ytdlp`. Its artifact contains neither yt-dlp nor ffmpeg, and it
 registers no sidecar. Required external yt-dlp has minimum `2024.08.06`;
@@ -107,11 +107,15 @@ Local dependency probes can run offline. Catalog access, installation
 downloads and remote media operations require connectivity and separate
 recovery checks; an offline failure is not proof of a missing local tool.
 
-At this baseline there are five legacy commands, no public action
+That historical baseline had five legacy commands, no public action
 registrations or `downloadUrl`, and no runtime completion/failure notification
-emissions. [Fn-201](https://github.com/acebytes/AppOS-Desktop/blob/main/.flow/specs/fn-201-repair-yt-dlp-launch-action-and.md)
-owns the pending source repair. The release candidate still must prove all six
-qualified public actions:
+emissions. [Fn-201's accepted source repair](https://github.com/acebytes/AppOS-Desktop/blob/main/.flow/specs/fn-201-repair-yt-dlp-launch-action-and.md)
+at `2b63b2f1f6ebbed13e5fedd0ccb9d06dec1a126f` retains the commands, registers
+all six public actions, and implements sanitized terminal notification emission.
+All five credential-free local gates and its read-only Codex source review
+passed. Those source/fixture checks award no exact-artifact or native
+acceptance. The final release candidate still must prove all six qualified
+public actions in its exact installed artifact and native host:
 
 ```text
 space.appos.ytdlp:recheck-dependencies
