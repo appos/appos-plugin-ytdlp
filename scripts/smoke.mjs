@@ -422,6 +422,11 @@ function createFixture(options = {}) {
     const logs = [];
     const effects = [];
     const cacheWrites = [];
+    const dependencyCallbacks = new Set();
+    let dependencyStatuses = [
+        { id: 'yt-dlp', name: 'yt-dlp', satisfied: options.toolAvailable !== false },
+        { id: 'ffmpeg', name: 'ffmpeg', satisfied: true },
+    ];
     let rawState = { queue: [], library: [] };
     let registrationCount = 0;
     let terminalCancelSent = false;
@@ -461,10 +466,11 @@ function createFixture(options = {}) {
     ctx.commands.register = (id, definition) => {
         commands.set(id, definition.handler);
     };
-    ctx.lifecycle.getDependencyStatus = async () => [
-        { id: 'yt-dlp', name: 'yt-dlp', satisfied: options.toolAvailable !== false },
-        { id: 'ffmpeg', name: 'ffmpeg', satisfied: true },
-    ];
+    ctx.lifecycle.getDependencyStatus = async () => dependencyStatuses;
+    ctx.lifecycle.onDependencyStatusChanged = (handler) => {
+        dependencyCallbacks.add(handler);
+        return () => dependencyCallbacks.delete(handler);
+    };
     ctx.lifecycle.recheckDependencies = async () => effects.push({ type: 'recheck' });
     ctx.workspaces.apply = async () => { effects.push({ type: 'workspace' }); return true; };
     ctx.clipboard.read = async () => options.clipboard ?? MEDIA_URL;
@@ -599,6 +605,11 @@ function createFixture(options = {}) {
         ctx, sandbox, handlers, actions, registrations, actionReceipts, unregistered, messages, notifications,
         notificationStates, shellCalls, downloadCalls, metadataCalls, effects, logs, cacheWrites,
         state: () => rawState,
+        setToolAvailable: (available) => {
+            dependencyStatuses = dependencyStatuses.map((status) => status.name === 'yt-dlp'
+                ? { ...status, satisfied: available } : status);
+            for (const callback of dependencyCallbacks) callback(dependencyStatuses);
+        },
         activate: async () => { await sandbox.globalThis.activate(ctx); await tick(); },
         deactivate: () => sandbox.globalThis.deactivate(),
         invokeHandler: async (id, input, schema = false) => {
@@ -644,6 +655,170 @@ async function assertPanelHandlerInert(fixture) {
     assert.equal(fixture.downloadCalls.length, calls, 'disposed panel callback cannot execute downloads');
 }
 
+const REVIEW_REGRESSIONS = [
+    ...[true, false].map((rejectRegistration) => ({
+        name: rejectRegistration ? 'restore waits for successful registration' : 'restore starts after successful registration',
+        run: async (make) => {
+            const restoredQueue = deferred();
+            const registration = deferred();
+            const fixture = make({
+                cacheGet: (key) => key === 'ytdlp:queue' ? restoredQueue.promise : null,
+                registrationGate: { at: 3, pending: registration }, rejectRegistrationAt: rejectRegistration ? 3 : undefined,
+            });
+            const activation = fixture.activate().then(() => null, (error) => error);
+            try {
+                await until(() => fixture.registrations.length === 2, 'registration held before activation success');
+                restoredQueue.resolve([queueEntry('queued')]);
+                await tick();
+                await tick();
+                const whilePending = { executions: fixture.downloadCalls.length, notifications: fixture.notifications.length };
+                registration.resolve();
+                const error = await activation;
+                if (rejectRegistration) assert.ok(error, 'required registration rejection rejects activation');
+                else {
+                    assert.equal(error, null, 'successful registration finishes activation');
+                    await until(() => fixture.state().queue[0]?.status === 'complete', 'restored download after successful activation');
+                }
+                assert.deepEqual({
+                    whilePending,
+                    afterRegistration: { executions: fixture.downloadCalls.length, notifications: fixture.notifications.length },
+                }, {
+                    whilePending: { executions: 0, notifications: 0 },
+                    afterRegistration: { executions: rejectRegistration ? 0 : 1, notifications: rejectRegistration ? 0 : 1 },
+                }, 'restored download waits for successful activation and remains silent after registration rejection');
+                assert.equal(fixture.actions.size, rejectRegistration ? 0 : 6);
+            } finally {
+                restoredQueue.resolve(null);
+                registration.resolve();
+                await activation;
+            }
+        },
+    })),
+    {
+        name: 'clear preserves retained queue until current state ready',
+        run: async (make) => {
+            const first = make({ queue: [queueEntry('complete'), queueEntry('failed', { id: 'retained-failed' })] });
+            await first.activate();
+            const heldQueue = deferred();
+            const next = make({ toolAvailable: false, cacheGet: (key) => key === 'ytdlp:queue' ? heldQueue.promise : null });
+            const activation = first.sandbox.globalThis.activate(next.ctx);
+            try {
+                await activation;
+                await tick();
+                const retained = clone(next.state().queue);
+                assert.equal(retained.length, 2, 'held restore exposes the retained terminal queue surface');
+                const error = await next.invokeHandler('clear-completed').then(() => null, (value) => value);
+                const preserved = JSON.stringify(clone(next.state().queue)) === JSON.stringify(retained);
+                if (error) assert.ok(!REQUEST_MARKERS.some((marker) => String(error).includes(marker)), 'unready clear error is sanitized');
+                heldQueue.resolve(retained);
+                await tick();
+                await tick();
+                await next.invokeHandler('clear-completed');
+                assert.deepEqual({
+                    earlyRejected: !!error, queuePreserved: preserved,
+                    laterClearedWithoutTool: next.state().queue.length === 0,
+                    notifications: next.notifications.length,
+                }, {
+                    earlyRejected: true, queuePreserved: true, laterClearedWithoutTool: true, notifications: 0,
+                }, 'clear waits for current owned state and remains available without yt-dlp afterward');
+            } finally {
+                heldQueue.resolve(null);
+                await activation.catch(() => {});
+            }
+        },
+    },
+    ...['probe', 'playlist-probe', 'ensure-directory'].map((phase) => ({
+        name: `dependency loss during ${phase} rejects admission`,
+        run: async (make) => {
+            const pending = deferred();
+            let directoryCalls = 0;
+            const hasShellProbe = phase !== 'ensure-directory';
+            const requestedUrl = phase === 'playlist-probe' ? 'https://www.youtube.com/playlist?list=fixture-secret' : MEDIA_URL;
+            const pendingResult = phase === 'probe'
+                ? { exitCode: 0, stdout: JSON.stringify({ id: 'fixture', title: 'private-media', webpage_url: MEDIA_URL }), stderr: '' }
+                : phase === 'playlist-probe'
+                    ? { exitCode: 0, stdout: JSON.stringify({ id: 'dependency-list', title: 'private-media', playlist_count: 1, entries: [{ id: 'fixture', ie_key: 'Youtube' }] }), stderr: '' }
+                    : undefined;
+            const fixture = make(hasShellProbe ? {
+                shell: () => pending.promise,
+            } : {
+                createDirectory: async () => {
+                    directoryCalls++;
+                    if (directoryCalls === 2) await pending.promise;
+                },
+            });
+            await fixture.activate();
+            const invocation = fixture.invokeHandler('downloadUrl', { url: requestedUrl }).then(
+                (result) => ({ result, error: null }), (error) => ({ result: null, error }),
+            );
+            try {
+                await until(() => hasShellProbe ? fixture.shellCalls.length === 1 : directoryCalls === 2, `pending ${phase} admission`);
+                fixture.setToolAvailable(false);
+                pending.resolve(pendingResult);
+                const outcome = await invocation;
+                await tick();
+                const rejectedState = {
+                    rejected: !!outcome.error, queue: fixture.state().queue.length,
+                    downloads: fixture.downloadCalls.length, notifications: fixture.notifications.length,
+                };
+                if (outcome.error) assert.ok(!REQUEST_MARKERS.some((marker) => String(outcome.error).includes(marker)), 'dependency admission failure is sanitized');
+                fixture.setToolAvailable(true);
+                await fixture.send('pause-queue');
+                const recovered = await fixture.invokeHandler('downloadUrl', { url: requestedUrl });
+                assert.equal(recovered.enqueuedIds.length, 1, 'unavailable to available transition restores download admission');
+                assert.deepEqual(rejectedState, { rejected: true, queue: 0, downloads: 0, notifications: 0 },
+                    'dependency loss at an awaited boundary cannot admit or execute a download');
+            } finally {
+                pending.resolve(pendingResult);
+                await invocation;
+            }
+        },
+    })),
+    {
+        name: 'dependency loss fences next queued item until restored',
+        run: async (make) => {
+            const firstAttempt = deferred();
+            const secondAttempt = deferred();
+            const fixture = make({
+                queue: [queueEntry('queued'), queueEntry('queued', { id: 'next-queued-entry', url: 'https://vimeo.com/next-fixture' })],
+                download: (_opts, attempt) => attempt === 1 ? firstAttempt.promise : secondAttempt.promise,
+            });
+            const completed = { exitCode: 0, stdout: `after_move:filepath:${OUTPUT_PATH}\n`, stderr: '' };
+            try {
+                await fixture.activate();
+                await until(() => fixture.downloadCalls.length === 1, 'first restored queue executor');
+                fixture.setToolAvailable(false);
+                firstAttempt.resolve(completed);
+                await until(() => fixture.state().queue[0]?.status === 'complete', 'truthful first completion after dependency loss');
+                await tick();
+                await tick();
+                const whileUnavailable = {
+                    executions: fixture.downloadCalls.length,
+                    nextStatus: fixture.state().queue[1]?.status,
+                    library: fixture.state().library.length, notifications: fixture.notifications.length,
+                };
+                fixture.setToolAvailable(true);
+                await until(() => fixture.downloadCalls.length === 2, 'next executor after dependency restore');
+                secondAttempt.resolve(completed);
+                await until(() => fixture.state().queue[1]?.status === 'complete', 'second completion after dependency restore');
+                assert.deepEqual(whileUnavailable, { executions: 1, nextStatus: 'queued', library: 1, notifications: 1 },
+                    'dependency loss allows the active result to commit and prevents the next queued execution');
+                assert.equal(fixture.state().library.length, 2);
+                assertTerminalNotification(fixture, 'complete', 2);
+            } finally {
+                firstAttempt.resolve(completed);
+                secondAttempt.resolve(completed);
+                await tick();
+            }
+        },
+    },
+];
+
+async function runReviewRegressions(make) {
+    for (const regression of REVIEW_REGRESSIONS) await regression.run(make);
+    console.log('OK: review regressions for activation success, clear readiness and dependency drift');
+}
+
 async function runContractFixtures() {
     console.log('\n--- Real-bundle launch action and terminal contracts ---');
     const unhandled = [];
@@ -659,6 +834,8 @@ async function runContractFixtures() {
         assert.deepEqual(manifest.dependencies.system.map(({ name, required }) => ({ name, required })), [
             { name: 'yt-dlp', required: true }, { name: 'ffmpeg', required: false },
         ], 'system dependency policy is preserved');
+
+        await runReviewRegressions(make);
 
         const actionFixture = make({ settings: { defaultFormat: 'webm', defaultQuality: '720p' } });
         await actionFixture.activate();

@@ -21,11 +21,11 @@
  * 8. Register commands (recheck-dependencies, open-download-panel, etc.)
  * 9. Wire `onDependencyStatusChanged` BEFORE initial `getDependencyStatus`
  *    query so we never miss an in-flight update
- * 10. Initial dependency snapshot, broadcast to panels; if yt-dlp is
- *     available, handleDependencyStatus triggers resume (single resume point)
- * 11. First-run workspace auto-apply
- * 12. Wire `app.willQuit` for final state flush
- * 13. Wire `settings.onChange` for live settings broadcasts
+ * 10. Initial dependency snapshot, broadcast to panels
+ * 11. Await the six required public action registrations
+ * 12. Apply the workspace and wire quit/settings subscriptions
+ * 13. Mark activation successful; resume only once state, paths and yt-dlp
+ *     are ready
  *
  * ## Disposable pattern
  *
@@ -77,6 +77,7 @@ interface Actions {
 }
 interface Activation {
     live: boolean;
+    successful: boolean;
     stateReady: boolean;
     pathsReady: boolean;
     disposables: Array<() => void | Promise<void>>;
@@ -90,6 +91,9 @@ function isCurrent(owner: Activation): boolean {
 }
 function assertCurrent(owner: Activation): void {
     if (!isCurrent(owner)) throw new Error('yt-dlp activation is no longer active.');
+}
+function isDownloadReady(owner: Activation): boolean {
+    return isCurrent(owner) && owner.successful && owner.stateReady && owner.pathsReady && state.isYtDlpAvailable();
 }
 async function disposeActivation(owner: Activation): Promise<void> {
     while (owner.disposables.length) {
@@ -144,7 +148,7 @@ function isYtDlpSatisfied(statuses: DependencyStatus[]): boolean {
 function handleDependencyStatus(
     ctx: PluginContext,
     statuses: DependencyStatus[],
-    allowResume = true,
+    owner: Activation,
 ): void {
     // Store the snapshot so downloader/panels can read it via state API
     state.setDependencyStatuses(statuses);
@@ -166,7 +170,7 @@ function handleDependencyStatus(
     // If yt-dlp just became available (was previously unavailable),
     // kick the resume queue so paused entries can start downloading.
     const nowAvailable = isYtDlpSatisfied(statuses);
-    if (allowResume && nowAvailable && !wasYtDlpAvailable) {
+    if (isDownloadReady(owner) && nowAvailable && !wasYtDlpAvailable) {
         void resumeInterruptedQueue().catch((err) => {
             console.warn('[yt-dlp] Queue restore failed.');
         });
@@ -212,7 +216,7 @@ async function activateOwned(ctx: PluginContext, owner: Activation): Promise<voi
     } catch { /* best effort */ }
 
     // Restore state and paths before exposing download admission.
-    initDownloader(ctx, () => isCurrent(owner) && owner.stateReady && owner.pathsReady);
+    initDownloader(ctx, () => isDownloadReady(owner));
     setDownloadPanelOpen(true);
 
     // A held cache read must leave recovery UI/actions reachable. Reject stale reads
@@ -237,7 +241,7 @@ async function activateOwned(ctx: PluginContext, owner: Activation): Promise<voi
         if (!isCurrent(owner)) return;
         owner.stateReady = true;
         state.emitStateUpdate();
-        if (owner.pathsReady && state.isYtDlpAvailable()) {
+        if (isDownloadReady(owner)) {
             void resumeInterruptedQueue().catch(() => { console.warn('[yt-dlp] Queue restore failed.'); });
         }
     }).catch(() => {
@@ -295,7 +299,7 @@ async function activateOwned(ctx: PluginContext, owner: Activation): Promise<voi
         if (!isCurrent(owner)) return;
         owner.pathsReady = true;
         validateConfiguredOutput();
-        if (owner.stateReady && state.isYtDlpAvailable()) {
+        if (isDownloadReady(owner)) {
             void resumeInterruptedQueue().catch(() => { console.warn('[yt-dlp] Queue restore failed.'); });
         }
     }).catch(() => {
@@ -434,6 +438,7 @@ async function activateOwned(ctx: PluginContext, owner: Activation): Promise<voi
             title: 'Clear Completed Downloads',
             icon: 'xmark.circle',
             handler: () => {
+                if (!owner.successful || !owner.stateReady) throw new Error('Download state is not ready.');
                 const queue = state.getQueue();
                 // Snapshot IDs first, then remove in a second pass
                 // (never iterate a live array while mutating via remove calls)
@@ -499,7 +504,7 @@ async function activateOwned(ctx: PluginContext, owner: Activation): Promise<voi
     // Subscribe BEFORE querying so we catch any in-flight updates.
     try {
         const depDispose = ctx.lifecycle.onDependencyStatusChanged((statuses) => {
-            if (isCurrent(owner)) handleDependencyStatus(ctx, statuses, owner.stateReady && owner.pathsReady);
+            if (isCurrent(owner)) handleDependencyStatus(ctx, statuses, owner);
         });
         // The API may return a disposer function or a string token
         if (typeof depDispose === 'function') {
@@ -520,13 +525,10 @@ async function activateOwned(ctx: PluginContext, owner: Activation): Promise<voi
     // Query initial deps and broadcast to panels, but DO NOT resume
     // the queue yet -- first-run workspace apply must complete first
     // (step 11) so the UI is visible before downloads start.
-    let initialYtDlpAvailable = false;
     try {
         const initialDeps = await ctx.lifecycle.getDependencyStatus();
         assertCurrent(owner);
-        // Store + broadcast without triggering resume (wasYtDlpAvailable
-        // is false, so handleDependencyStatus would resume -- we skip it
-        // and handle resume explicitly in step 12).
+        // Store + broadcast; queue resume is gated on successful activation.
         state.setDependencyStatuses(initialDeps);
         state.broadcastToWebPanels({
             v: 1,
@@ -538,8 +540,7 @@ async function activateOwned(ctx: PluginContext, owner: Activation): Promise<voi
             type: 'dependency-status',
             statuses: [...initialDeps],
         });
-        initialYtDlpAvailable = isYtDlpSatisfied(initialDeps);
-        wasYtDlpAvailable = initialYtDlpAvailable;
+        wasYtDlpAvailable = isYtDlpSatisfied(initialDeps);
     } catch (err) {
         console.warn('[yt-dlp] getDependencyStatus() failed -- dependency state unknown:');
     }
@@ -602,25 +603,25 @@ async function activateOwned(ctx: PluginContext, owner: Activation): Promise<voi
             const format = value.format as string | undefined ?? settings.defaultFormat;
             const quality = value.quality as string | undefined ?? settings.defaultQuality;
             const template = settings.filenameTemplate || '%(title)s.%(ext)s';
-            if (!owner.stateReady || !owner.pathsReady || !state.isYtDlpAvailable() || !validateOutputDir(settings.outputDir).ok ||
+            if (!isDownloadReady(owner) || !validateOutputDir(settings.outputDir).ok ||
                 !sanitizeFilenameTemplate(template).ok || !formats.includes(format) || !qualities.includes(quality)) {
                 throw new Error('Download request could not be accepted.');
             }
             const options = { format, quality, outputDir: settings.outputDir, filenameTemplate: template, proxyUrl: settings.proxyUrl };
             const probe = await probeUrl(ctx, value.url);
-            assertCurrent(owner);
+            if (!isDownloadReady(owner)) throw new Error('Download request could not be accepted.');
             if (probe.kind === 'error') throw new Error('Download request could not be accepted.');
             let urls: string | string[] = value.url;
             if (probe.kind === 'playlist') {
                 if (probe.estimatedCount > 500) throw new Error('Download request could not be accepted.');
                 const playlist = await probePlaylist(ctx, probe.playlistUrl, { maxEntries: 500 });
-                assertCurrent(owner);
+                if (!isDownloadReady(owner)) throw new Error('Download request could not be accepted.');
                 if (playlist.kind !== 'ok' || playlist.result.totalCount > 500 || playlist.result.entries.length > 500 || !playlist.result.entries.length) {
                     throw new Error('Download request could not be accepted.');
                 }
                 urls = playlist.result.entries.map((entry) => entry.url);
             }
-            const enqueuedIds = await enqueueAndProcess(urls, options, () => isCurrent(owner));
+            const enqueuedIds = await enqueueAndProcess(urls, options, () => isDownloadReady(owner));
             assertCurrent(owner);
             if (!enqueuedIds.length) throw new Error('Download request could not be accepted.');
             return { enqueuedIds };
@@ -669,15 +670,6 @@ async function activateOwned(ctx: PluginContext, owner: Activation): Promise<voi
 
     assertCurrent(owner);
 
-    // ── Step 12: Resume interrupted queue ────────────────────────────
-    // Now that the workspace is applied and panels are visible, resume
-    // any interrupted downloads if yt-dlp is available.
-    if (initialYtDlpAvailable && owner.stateReady && owner.pathsReady) {
-        void resumeInterruptedQueue().catch((err) => {
-            console.warn('[yt-dlp] Queue restore failed.');
-        });
-    }
-
     // ── Step 13: Flush state on app quit ─────────────────────────────
     // events.subscribe returns a string token (confirmed in fn-2.14).
     try {
@@ -720,7 +712,7 @@ async function activate(ctx: PluginContext): Promise<void> {
     const previous = currentActivation;
     if (previous) previous.live = false;
     stopDownloader();
-    const owner: Activation = { live: true, stateReady: false, pathsReady: false, disposables: [] };
+    const owner: Activation = { live: true, successful: false, stateReady: false, pathsReady: false, disposables: [] };
     currentActivation = owner;
     const preceding = activationTail;
     const pending = (async () => {
@@ -736,6 +728,10 @@ async function activate(ctx: PluginContext): Promise<void> {
         try {
             await activateOwned(ctx, owner);
             assertCurrent(owner);
+            owner.successful = true;
+            if (isDownloadReady(owner)) {
+                void resumeInterruptedQueue().catch(() => { console.warn('[yt-dlp] Queue restore failed.'); });
+            }
         } catch {
             owner.live = false;
             if (currentActivation === owner) {

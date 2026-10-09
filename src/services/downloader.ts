@@ -1197,7 +1197,7 @@ async function runLoop(): Promise<void> {
     const loopGeneration = generation;
 
     try {
-        while (generation === loopGeneration && ctx && !queuePaused) {
+        while (generation === loopGeneration && ctx && !queuePaused && admissionAllowed()) {
             const next = state.getQueue().find((e) => e.status === 'queued');
             if (!next) break;
 
