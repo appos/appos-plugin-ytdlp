@@ -422,6 +422,7 @@ function createFixture(options = {}) {
     const logs = [];
     const effects = [];
     const cacheWrites = [];
+    const savedCache = options.statefulCache ? new Map() : null;
     const dependencyCallbacks = new Set();
     let dependencyStatuses = [
         { id: 'yt-dlp', name: 'yt-dlp', satisfied: options.toolAvailable !== false },
@@ -439,6 +440,7 @@ function createFixture(options = {}) {
 
     for (const [key, value] of Object.entries(options.settings ?? {})) ctx.settings.set(key, value);
     ctx.cache.get = async (key) => {
+        if (savedCache?.has(key)) return clone(savedCache.get(key));
         if (options.cacheGet) return options.cacheGet(key);
         if (key === 'ytdlp:queue') return options.queue ?? [];
         if (key === 'ytdlp:library') return options.library ?? [];
@@ -447,6 +449,7 @@ function createFixture(options = {}) {
     };
     ctx.cache.set = async (key, value, writeOptions) => {
         cacheWrites.push({ key, value: clone(value), options: writeOptions });
+        savedCache?.set(key, clone(value));
         return true;
     };
     ctx.feedback.toast = async (message, toastOptions) => effects.push({ type: 'toast', message, ...toastOptions });
@@ -814,8 +817,112 @@ const REVIEW_REGRESSIONS = [
     },
 ];
 
+async function assertOwnedQueueFlush(fixture, activeFixture = fixture) {
+    const expectedQueue = clone(fixture.state().queue);
+    const writesBeforeFlush = fixture.cacheWrites.length;
+    await activeFixture.deactivate();
+    const queueFlushes = fixture.cacheWrites.slice(writesBeforeFlush).filter(({ key }) => key === 'ytdlp:queue');
+    assert.equal(queueFlushes.length, 1, 'deactivation flushes the current owner queue through cache.set');
+    assert.deepEqual(queueFlushes[0].value, expectedQueue, 'owned flush saves the final queue state');
+    assert.deepEqual(clone(queueFlushes[0].options), { persist: true }, 'owned queue flush requests host persistence');
+    assert.deepEqual(await fixture.ctx.cache.get('ytdlp:queue'), expectedQueue, 'actual saved queue reads back through the cache adapter');
+}
+
+const RETAINED_STATE_REGRESSIONS = [
+    ...[['cancel-download', 'queued'], ['retry-download', 'failed'], ['clear-completed', 'complete']].map(([type, status]) => ({
+        name: `${type} refuses retained state before restoration`,
+        run: async (make) => {
+            const id = `retained-${status}`;
+            const first = make({ statefulCache: true, toolAvailable: false, queue: [queueEntry(status, { id })] });
+            await first.activate();
+            const heldQueue = deferred();
+            const next = make({ statefulCache: true, toolAvailable: false, cacheGet: (key) => key === 'ytdlp:queue' ? heldQueue.promise : null });
+            const activation = first.sandbox.globalThis.activate(next.ctx);
+            try {
+                await activation;
+                await tick();
+                const retained = clone(next.state().queue);
+                assert.equal(retained.length, 1, 'held restoration exposes the retained row');
+                assert.equal(retained[0].status, status);
+                assert.deepEqual(await first.ctx.cache.get('ytdlp:queue'), retained, 'previous owner flushed its retained row before reactivation');
+                const before = {
+                    effects: next.effects.length, logs: next.logs.length, messages: next.messages.length,
+                    firstCacheWrites: first.cacheWrites.length, nextCacheWrites: next.cacheWrites.length,
+                };
+                await next.send(type, { id });
+                const refusalEffects = next.effects.slice(before.effects);
+                const refusalLogs = next.logs.slice(before.logs);
+                const whileHeld = {
+                    refused: refusalEffects.some((effect) => effect.type === 'toast' && effect.message === 'Download state is not ready.') ||
+                        refusalLogs.some(({ text }) => text.includes(`Handler "${type}" failed`)),
+                    queuePreserved: JSON.stringify(clone(next.state().queue)) === JSON.stringify(retained),
+                    savedQueuePreserved: [...first.cacheWrites.slice(before.firstCacheWrites), ...next.cacheWrites.slice(before.nextCacheWrites)]
+                        .every(({ key, value }) => key !== 'ytdlp:queue' || JSON.stringify(value) === JSON.stringify(retained)) &&
+                        JSON.stringify(await first.ctx.cache.get('ytdlp:queue')) === JSON.stringify(retained),
+                    reportedCancelled: next.messages.slice(before.messages).some(({ msg }) => msg.type === 'download-status' && msg.id === id && msg.status === 'cancelled'),
+                    executions: next.downloadCalls.length, notifications: next.notifications.length,
+                };
+                for (const text of [...refusalLogs.map(({ text }) => text), ...refusalEffects.map(({ message }) => message ?? '')]) {
+                    assert.ok(!REQUEST_MARKERS.some((marker) => text.includes(marker)), 'retained-state refusal is sanitized');
+                }
+                const messagesBeforeRestore = next.messages.length;
+                heldQueue.resolve(clone(retained));
+                await until(() => next.messages.slice(messagesBeforeRestore).some(({ msg }) => msg.type === 'state-update'), 'current owned restoration completed');
+                await next.send(type, { id });
+                assert.equal(next.downloadCalls.length, 0, 'ready queue mutation does not execute without yt-dlp');
+                assert.equal(next.notifications.length, 0, 'ready queued cancel/clear/retry stays silent');
+                if (type === 'retry-download') {
+                    assert.equal(next.state().queue[0]?.status, 'queued', 'ready retry can queue while the tool is unavailable');
+                    assert.deepEqual(clone(next.state().queue[0].request), retained[0].request, 'ready retry preserves the request');
+                    next.setToolAvailable(true);
+                    await until(() => next.state().queue[0]?.status === 'complete', 'retried execution after tool return');
+                    assert.equal(next.downloadCalls.length, 1);
+                    assertTerminalNotification(next, 'complete');
+                } else {
+                    assert.equal(next.state().queue.length, 0, 'ready cancel/clear works while the tool is unavailable');
+                }
+                await assertOwnedQueueFlush(next, first);
+                assert.deepEqual(await first.ctx.cache.get('ytdlp:queue'), retained, 'current-owner mutation never alters the previous owner saved queue');
+                assert.deepEqual(whileHeld, {
+                    refused: true, queuePreserved: true, savedQueuePreserved: true, reportedCancelled: false, executions: 0, notifications: 0,
+                }, 'unrestored retained state cannot report a successful mutation');
+            } finally {
+                heldQueue.resolve(null);
+                await activation.catch(() => {});
+            }
+        },
+    })),
+    {
+        name: 'active cancellation remains available after dependency loss',
+        run: async (make) => {
+            const attempt = deferred();
+            const fixture = make({ statefulCache: true, download: () => attempt.promise });
+            const completed = { exitCode: 0, stdout: `after_move:filepath:${OUTPUT_PATH}\n`, stderr: '' };
+            try {
+                await fixture.activate();
+                const id = await enqueueViaPanel(fixture);
+                await until(() => fixture.downloadCalls.length === 1, 'active attempt before dependency loss');
+                fixture.setToolAvailable(false);
+                await fixture.send('cancel-download', { id });
+                assert.equal(fixture.state().queue[0].status, 'cancelled', 'dependency loss must not prevent active cancellation');
+                attempt.resolve(completed);
+                await tick();
+                await tick();
+                assert.equal(fixture.state().queue[0].status, 'cancelled');
+                assert.equal(fixture.state().library.length, 0);
+                assert.equal(fixture.notifications.length, 0, 'cancelled active work stays silent after late success');
+                await assertOwnedQueueFlush(fixture);
+            } finally {
+                attempt.resolve(completed);
+                await tick();
+            }
+        },
+    },
+];
+
 async function runReviewRegressions(make) {
     for (const regression of REVIEW_REGRESSIONS) await regression.run(make);
+    for (const regression of RETAINED_STATE_REGRESSIONS) await regression.run(make);
     console.log('OK: review regressions for activation success, clear readiness and dependency drift');
 }
 

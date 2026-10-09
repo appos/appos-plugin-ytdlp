@@ -155,6 +155,7 @@ interface ActiveAttempt {
 let active: ActiveAttempt | null = null;
 let generation = 0;
 let admissionAllowed: () => boolean = () => false;
+let mutationAllowed: () => boolean = () => false;
 
 /** Whether `runLoop` is currently executing (re-entrancy guard). */
 let loopRunning = false;
@@ -229,10 +230,15 @@ function safeThrottle<A extends unknown[]>(
  *
  * @param pluginCtx - The plugin context provided by the host.
  */
-export function initDownloader(pluginCtx: PluginContext, isReady: () => boolean = () => true): void {
+export function initDownloader(
+    pluginCtx: PluginContext,
+    isReady: () => boolean = () => true,
+    isStateReady: () => boolean = () => true,
+): void {
     stopDownloader();
     ctx = pluginCtx;
     admissionAllowed = isReady;
+    mutationAllowed = isStateReady;
     downloadPanelOpen = false;
     queuePaused = false;
     active = null;
@@ -245,6 +251,7 @@ export function stopDownloader(): void {
     if (active) active.abortRequested = true;
     ctx = null;
     admissionAllowed = () => false;
+    mutationAllowed = () => false;
     active = null;
     queuePaused = true;
     downloadPanelOpen = false;
@@ -423,6 +430,7 @@ export async function enqueueAndProcess(
  * @param id - The queue entry ID to cancel.
  */
 export async function cancelDownload(id: string): Promise<void> {
+    if (!ctx || !mutationAllowed()) throw new Error('Download state is not ready.');
     const entry = state.getQueue().find((e) => e.id === id);
     if (!entry || ['complete', 'failed', 'cancelled'].includes(entry.status)) return;
     // Cancel only the authoritative request, including its metadata-finalization window.
@@ -474,6 +482,7 @@ export async function cancelDownload(id: string): Promise<void> {
  * @param id - The queue entry ID to retry.
  */
 export function retryDownload(id: string): void {
+    if (!ctx || !mutationAllowed()) throw new Error('Download state is not ready.');
     const queue = state.getQueue();
     const entry = queue.find((e) => e.id === id);
     if (!entry) return;
@@ -508,6 +517,7 @@ export function retryDownload(id: string): void {
  * Called by main.ts (fn-2.16) after dependency check succeeds on launch.
  */
 export async function resumeInterruptedQueue(): Promise<void> {
+    if (!ctx || !mutationAllowed()) throw new Error('Download state is not ready.');
     const queue = state.getQueue();
     for (const entry of queue) {
         if (entry.status === 'paused') {

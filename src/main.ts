@@ -47,6 +47,8 @@ import {
     stopDownloader,
     resumeInterruptedQueue,
     enqueueAndProcess,
+    cancelDownload,
+    retryDownload,
 } from './services/downloader';
 import { registerDownloadPanel } from './panels/download-panel';
 import { registerLibraryPanel } from './panels/library-panel';
@@ -57,6 +59,7 @@ import { isValidMediaUrl, sanitizeFilenameTemplate } from './core/security';
 import { probeUrl } from './services/metadata-service';
 import { probePlaylist } from './services/playlist-service';
 import { PANELS } from './constants';
+import { parseInbound } from './types/webview-messages';
 
 // ── Module-level disposable array ───────────────────────────────────
 
@@ -92,8 +95,18 @@ function isCurrent(owner: Activation): boolean {
 function assertCurrent(owner: Activation): void {
     if (!isCurrent(owner)) throw new Error('yt-dlp activation is no longer active.');
 }
+function isQueueStateReady(owner: Activation): boolean {
+    return isCurrent(owner) && owner.successful && owner.stateReady;
+}
 function isDownloadReady(owner: Activation): boolean {
-    return isCurrent(owner) && owner.successful && owner.stateReady && owner.pathsReady && state.isYtDlpAvailable();
+    return isQueueStateReady(owner) && owner.pathsReady && state.isYtDlpAvailable();
+}
+function clearCompletedDownloads(owner: Activation): void {
+    if (!isQueueStateReady(owner)) throw new Error('Download state is not ready.');
+    const ids = state.getQueue()
+        .filter((entry) => entry.status === 'complete' || entry.status === 'failed' || entry.status === 'cancelled')
+        .map((entry) => entry.id);
+    for (const id of ids) state.removeQueueEntry(id);
 }
 async function disposeActivation(owner: Activation): Promise<void> {
     while (owner.disposables.length) {
@@ -216,7 +229,7 @@ async function activateOwned(ctx: PluginContext, owner: Activation): Promise<voi
     } catch { /* best effort */ }
 
     // Restore state and paths before exposing download admission.
-    initDownloader(ctx, () => isDownloadReady(owner));
+    initDownloader(ctx, () => isDownloadReady(owner), () => isQueueStateReady(owner));
     setDownloadPanelOpen(true);
 
     // A held cache read must leave recovery UI/actions reachable. Reject stale reads
@@ -305,10 +318,48 @@ async function activateOwned(ctx: PluginContext, owner: Activation): Promise<voi
     }).catch(() => {
         if (isCurrent(owner)) console.warn('[yt-dlp] Path initialization failed.');
     });
+    const panelCtx = Object.create(ctx) as PluginContext;
+    const panelUI = Object.create(ctx.ui) as PluginContext['ui'];
+    const refuseQueueControl = (): void => {
+        console.warn('[yt-dlp] Queue control refused: state is not ready.');
+        void Promise.resolve().then(() => {
+            if (isCurrent(owner)) return ctx.feedback.toast('Download state is not ready.', { kind: 'warning' });
+        }).catch(() => { console.warn('[yt-dlp] Queue control feedback failed.'); });
+    };
+    Object.defineProperty(panelUI, 'onWebPanelMessage', { value: (
+        panelId: string,
+        handler: Parameters<PluginContext['ui']['onWebPanelMessage']>[1],
+    ) => ctx.ui.onWebPanelMessage(panelId, (message) => {
+        if (!isCurrent(owner)) return;
+        const data = message.data;
+        const type = data && typeof data === 'object' ? (data as { type?: unknown }).type : undefined;
+        if (type !== 'cancel-download' && type !== 'retry-download' && type !== 'clear-completed') {
+            handler(message);
+            return;
+        }
+        const parsed = parseInbound(data);
+        if (!parsed) return;
+        if (!isQueueStateReady(owner)) {
+            refuseQueueControl();
+            return;
+        }
+        try {
+            if (parsed.type === 'clear-completed') clearCompletedDownloads(owner);
+            else if (parsed.type === 'cancel-download' || parsed.type === 'retry-download') {
+                if (typeof parsed.id !== 'string' || !parsed.id) return;
+                if (parsed.type === 'cancel-download') void cancelDownload(parsed.id).catch(refuseQueueControl);
+                else retryDownload(parsed.id);
+            }
+        } catch {
+            refuseQueueControl();
+        }
+    }) });
+    Object.defineProperty(panelCtx, 'ui', { value: panelUI });
+
     // ── Step 4: Register webview panels ─────────────────────────────
     // Each returns a disposer. Downloader is already ready.
     try {
-        await trackRegistration(owner, registerDownloadPanel(ctx));
+        await trackRegistration(owner, registerDownloadPanel(panelCtx));
     } catch (err) {
         console.error('[yt-dlp] registerDownloadPanel failed:');
         // Continue -- library panel and other modules can still function
@@ -437,18 +488,7 @@ async function activateOwned(ctx: PluginContext, owner: Activation): Promise<voi
         const r4 = registerCommand('clear-completed', {
             title: 'Clear Completed Downloads',
             icon: 'xmark.circle',
-            handler: () => {
-                if (!owner.successful || !owner.stateReady) throw new Error('Download state is not ready.');
-                const queue = state.getQueue();
-                // Snapshot IDs first, then remove in a second pass
-                // (never iterate a live array while mutating via remove calls)
-                const idsToRemove = queue
-                    .filter((e) => e.status === 'complete' || e.status === 'failed' || e.status === 'cancelled')
-                    .map((e) => e.id);
-                for (const id of idsToRemove) {
-                    state.removeQueueEntry(id);
-                }
-            },
+            handler: () => clearCompletedDownloads(owner),
         });
         trackDisposable(owner, r4);
     } catch (err) {
