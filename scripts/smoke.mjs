@@ -935,8 +935,9 @@ async function runContractFixtures() {
     const make = (options) => { const fixture = createFixture(options); fixtures.push(fixture); return fixture; };
     try {
         const manifest = JSON.parse(await fs.readFile(path.resolve(__dirname, '..', 'plugin.json'), 'utf8'));
+        assert.equal(manifest.minHostVersion, '2.4.0', 'manifest pins the fn-50/2.4 host floor');
         for (const permission of ['actions.register', 'actions.invoke', 'notifications.emit']) assert.ok(manifest.permissions.includes(permission), `manifest requires ${permission}`);
-        assert.deepEqual(manifest.dependencies.plugins, [{ id: 'space.appos.core.notifications', minVersion: '>=1.0.0', required: true }]);
+        assert.deepEqual(manifest.dependencies.plugins, [{ id: 'space.appos.core.notifications', minVersion: '1.0.0', required: true }]);
         assert.deepEqual(manifest.shellCommands, ['yt-dlp', 'ffmpeg'], 'external-tool shell policy is preserved');
         assert.deepEqual(manifest.dependencies.system.map(({ name, required }) => ({ name, required })), [
             { name: 'yt-dlp', required: true }, { name: 'ffmpeg', required: false },

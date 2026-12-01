@@ -125,3 +125,8 @@ This project uses Flow-Next for task tracking. Active epic: fn-2.
     .flow/bin/flowctl epics
     .flow/bin/flowctl tasks --epic fn-2-yt-dlp-flagship-plugin-rewrite-sdk-fn-50
     .flow/bin/flowctl ready --epic fn-2-yt-dlp-flagship-plugin-rewrite-sdk-fn-50
+
+<!-- BEGIN APPOS AGENT COORDINATION -->
+For AppOS Agent Mail, read `AGENT_COORDINATION.md` in the canonical plugin
+checkout (`/Users/d/Documents/GitHub/AppOS/appos-plugin-ytdlp`). Follow its startup check and the shared policy.
+<!-- END APPOS AGENT COORDINATION -->
