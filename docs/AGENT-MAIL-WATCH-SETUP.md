@@ -7,6 +7,19 @@ the inbox, records the triaged IDs, and re-arms the watch. The local launchd
 job runs the Agent Mail service and `holdctl` keeps the watcher alive if the
 coding session disconnects. [Factory setup](</Users/d/infra/factories/AppOS-plugins/docs/AGENT-MAIL-WATCH-SETUP.md>)
 
+This is the Factory's mail-only check system adapted to this repository's
+canonical project and SilverKite identity. It uses the same installed startup
+helper, 75-second sleep, 20-entry inbox window, 90-second poll timeout, retained
+triaged-ID baseline, and exit-on-new-ID behavior. Failed polls retry without
+changing the baseline. The tracked implementation is
+[`scripts/agent-mail-watch.py`](../scripts/agent-mail-watch.py).
+
+An ongoing check requires both the durable watcher and a session owner to
+monitor its result. `holdctl` keeps the process alive across a client disconnect;
+it does not wake a coding agent, triage mail, or automatically restart a watcher
+that has reported new IDs. The owner follows the triage-and-re-arm loop below,
+just as the Factory conductor does. After reboot, restart the hold explicitly.
+
 ## Confirm the project and inbox
 
 Run these commands from this checkout or a linked worktree. The two Git
@@ -89,11 +102,16 @@ holdctl status --name agent-mail-watch --state-dir "$watch_state"
 
 ## Triage and re-arm
 
-1. Check `holdctl status` during active work and at handoff. When a hold exits,
-   open the private log path shown in its status record. A successful mail
+1. Check `holdctl status` and open the private log path shown in its status
+   record during active work and at handoff, including while the hold is
+   running. A successful mail
    signal looks like `MAIL new IDs: 101 102`. A failed poll logs one diagnostic
    per failure streak, leaves the baseline intact, and retries after the next
    sleep. An invalid baseline exits with an error.
+   A `running` status proves process liveness. If `MAIL poll failed` appears
+   without a later `MAIL polling resumed`, run the startup helper directly
+   and verify the expected project and identity before treating the inbox
+   check as healthy. Successful polls without new IDs are quiet.
 2. For a mail signal, fetch and triage the inbox. Add the newly triaged IDs to
    `seen.json`, retaining the previous IDs so old messages do not trigger again.
    Keep that file owner-only.
