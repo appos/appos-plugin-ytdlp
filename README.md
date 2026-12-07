@@ -20,7 +20,7 @@
 
 ## Requirements
 
-- **AppOS** compatible with [the runtime manifest](plugin.json) (`minHostVersion` is `2.4.0`, the host release containing the fn-50 dependency, fn-48 WebPanel, fn-47 streaming-shell, workspace, and current SDK APIs used by this plugin). The current AppOS direct-distribution preparation targets Apple Silicon and macOS 14 or later; see the [AppOS User Guide](https://github.com/acebytes/AppOS-Desktop/blob/main/Sources/TwoPanez/Resources/UserGuide.md) for host requirements and release status.
+- **AppOS** with the required plugin APIs on the `1.0.0` launch baseline declared in [the runtime manifest](plugin.json). Alpha compatibility still requires qualification of the exact host build and plugin artifact under Desktop fn-256.4/.7. The current AppOS direct-distribution preparation targets Apple Silicon and macOS 14 or later; see the [AppOS User Guide](https://github.com/acebytes/AppOS-Desktop/blob/main/Sources/TwoPanez/Resources/UserGuide.md) for host requirements and release status.
 - **yt-dlp** (required), version `2024.08.06` or later -- Homebrew installation hint: `brew install yt-dlp`
 - **ffmpeg** (optional), version `6.0` or later -- Homebrew installation hint: `brew install ffmpeg`
 

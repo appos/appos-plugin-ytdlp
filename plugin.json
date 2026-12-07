@@ -4,7 +4,7 @@
     "version": "1.2.0",
     "runtime": "javascript",
     "entrypoint": "dist/main.js",
-    "minHostVersion": "2.4.0",
+    "minHostVersion": "1.0.0",
     "author": "AppOS",
     "description": "A polished GUI for yt-dlp — paste a URL, pick a format, download. Streaming progress, playlist support, library browser, and media playback. The flagship AppOS plugin and first Plugin Store title.",
     "license": "MIT",
