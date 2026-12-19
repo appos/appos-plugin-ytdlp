@@ -239,6 +239,23 @@ const CANNED_UNKNOWN_EXTRACTOR_JSON = JSON.stringify({
         }
     });
 
+    await test('Use fallback labels for an empty playlist without an ID or title', async () => {
+        const ctx = makeCtx(async () => ({
+            exitCode: 0,
+            stdout: JSON.stringify({ entries: [] }),
+            stderr: '',
+        }));
+        const outcome = await probePlaylist(ctx, 'https://www.youtube.com/playlist?list=PLmissing');
+
+        assert.equal(outcome.kind, 'ok');
+        if (outcome.kind === 'ok') {
+            assert.equal(outcome.result.playlistId, 'unknown');
+            assert.equal(outcome.result.playlistTitle, 'Playlist');
+            assert.equal(outcome.result.groupLabel, 'Playlist: Playlist');
+            assert.equal(outcome.result.fetchedCount, 0);
+        }
+    });
+
     // 4. Entries with bare-id URLs (YouTube/Vimeo) → normalized full URLs
     await test('bare-id URLs for known extractors are normalized', async () => {
         const shellStub = async () => ({ exitCode: 0, stdout: CANNED_BARE_ID_YOUTUBE_JSON, stderr: '' });
