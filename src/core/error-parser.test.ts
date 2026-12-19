@@ -229,6 +229,11 @@ test('extractErrorLine: trims whitespace', () => {
     assert.equal(extractErrorLine('  ERROR: with spaces  '), 'ERROR: with spaces');
 });
 
+test('Select the last diagnostic and trim surrounding spaces', () => {
+    const stderr = ['ERROR: earlier', '  WARNING: later  ', 'ordinary progress'].join('\n');
+    assert.equal(extractErrorLine(stderr), 'WARNING: later');
+});
+
 // ── Summary ────────────────────────────────────────────────────────
 
 console.log(`\n${passed} passed, ${failed} failed`);

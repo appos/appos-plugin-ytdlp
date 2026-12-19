@@ -129,6 +129,28 @@ const CANNED_PLAYLIST_JSON = JSON.stringify({
         assert.ok(args.includes('https://www.youtube.com/watch?v=abc123'), 'args must include the URL');
     });
 
+    await test('Label audio-only and video-only formats in source order', async () => {
+        const video = JSON.parse(CANNED_VIDEO_JSON);
+        video.formats = [
+            { ext: 'm4a', vcodec: 'none', acodec: 'aac' },
+            { ext: 'mp4', height: 1080, vcodec: 'avc1', acodec: 'none' },
+        ];
+        const ctx = makeCtx(async () => ({
+            exitCode: 0,
+            stdout: JSON.stringify(video),
+            stderr: '',
+        }));
+        const result = await probeUrl(ctx as never, 'https://www.youtube.com/watch?v=abc123');
+
+        assert.equal(result.kind, 'video');
+        if (result.kind === 'video') {
+            assert.deepEqual(result.formats.map(format => format.label), [
+                'audio m4a',
+                '1080p mp4 (video only)',
+            ]);
+        }
+    });
+
     // 2. list= without v= → { kind: 'playlist' } with NO CLI call
     await test('YouTube list= without v= returns playlist (no CLI call)', async () => {
         let shellCalled = false;
