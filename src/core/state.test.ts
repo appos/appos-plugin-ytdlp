@@ -496,6 +496,26 @@ function makeQueueFields(url: string): any {
         assert.equal(state.history.length, 2);
     });
 
+    await testAsync('Evict the oldest history entry at 101 URLs', async () => {
+        await initState(createMockCtx());
+
+        for (let i = 1; i <= 100; i++) {
+            addToHistory(`https://example.com/${i}`);
+        }
+
+        const before = getState().history;
+        assert.equal(before.length, 100);
+        assert.equal(before[before.length - 1], 'https://example.com/1');
+
+        addToHistory('https://example.com/101');
+
+        const after = getState().history;
+        assert.equal(after.length, 100);
+        assert.equal(after[0], 'https://example.com/101');
+        assert.equal(after[after.length - 1], 'https://example.com/2');
+        assert.equal(after.includes('https://example.com/1'), false);
+    });
+
     // ── Test: toggleFavorite ───────────────────────────────────────
 
     await testAsync('toggleFavorite toggles and returns new value', async () => {
