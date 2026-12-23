@@ -88,6 +88,7 @@ function libraryFingerprint(arr) {
         item.favorite,
         item.title,
         item.uploader,
+        typeof item.sourceUrl === 'string' ? item.sourceUrl : null,
         item.thumbnailUrl,
         item.fileSize,
         item.duration,
@@ -156,13 +157,15 @@ function getFilteredItems() {
         result = result.filter((item) => item.favorite);
     }
 
-    // Search filter (case-insensitive on title + uploader)
+    // Search filter (case-insensitive on title, uploader, and source URL)
     if (search) {
         const q = search.toLowerCase();
         result = result.filter((item) => {
             const title = (item.title || '').toLowerCase();
             const uploader = (item.uploader || '').toLowerCase();
-            return title.includes(q) || uploader.includes(q);
+            return title.includes(q)
+                || uploader.includes(q)
+                || (typeof item.sourceUrl === 'string' && item.sourceUrl.toLowerCase().includes(q));
         });
     }
 
@@ -567,6 +570,7 @@ function render() {
 
     // Empty state
     if (filtered.length === 0) {
+        container.replaceChildren();
         container.hidden = true;
         emptyState.hidden = false;
         return;
@@ -611,7 +615,12 @@ function renderGrid(filtered) {
 
     renderList(container, filtered, {
         getKey: (item) => item.id,
-        render: (item, _existing) => createGridCard(item),
+        render: (item, existing) => {
+            const card = createGridCard(item);
+            // renderList inserts the returned node, so detach the previous card first.
+            existing?.remove();
+            return card;
+        },
     });
 }
 
@@ -636,7 +645,11 @@ function renderListMode(filtered) {
     // content-visibility: auto for soft virtualization.
     renderList(container, filtered, {
         getKey: (item) => item.id,
-        render: (item, _existing) => createListRow(item),
+        render: (item, existing) => {
+            const row = createListRow(item);
+            existing?.remove();
+            return row;
+        },
     });
 }
 
@@ -718,9 +731,12 @@ function renderVirtualList(filtered) {
     scrollCleanup = () => {
         container.removeEventListener('scroll', onScroll);
         cancelAnimationFrame(rafId);
-        // Clear custom properties when exiting windowed mode
+        // Clear spacer styles and unkeyed spacer nodes from the windowed render.
         container.style.removeProperty('--yt-spacer-top');
         container.style.removeProperty('--yt-spacer-bottom');
+        for (const spacer of container.querySelectorAll('.yt-list-spacer')) {
+            spacer.remove();
+        }
     };
 }
 
