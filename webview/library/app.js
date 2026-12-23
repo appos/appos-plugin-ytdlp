@@ -30,7 +30,7 @@
 import { bridge } from '../shared/bridge.js';
 import { msg, validateInbound } from '../shared/messages.js';
 import { renderDegradedBanner } from '../shared/degraded-banner.js';
-import { debouncedInput, renderList, escapeHtml } from '../shared/ui-helpers.js';
+import { debouncedInput, escapeHtml } from '../shared/ui-helpers.js';
 
 // ── Constants ─────────────────────────────────────────────────────
 
@@ -71,28 +71,18 @@ let pendingDeleteId = null;
  */
 let lastLibraryFingerprint = '';
 
-/**
- * Compute a collision-safe fingerprint of library items covering every
- * field that affects filtering, sorting, or rendering.
- *
- * Uses JSON.stringify with a fixed key tuple per item so delimiter
- * characters inside metadata values (titles, URLs) cannot cause
- * false matches between different states.
- *
- * @param {Array<object>} arr
- * @returns {string}
- */
+// A source URL affects membership only. Keep it out of DOM keys and row metadata.
+function displayFields(item) {
+    return [
+        item.id, item.favorite, item.title, item.uploader,
+        item.thumbnailUrl, item.fileSize, item.duration, item.downloadedAt,
+    ];
+}
+
 function libraryFingerprint(arr) {
     return JSON.stringify(arr.map((item) => [
-        item.id,
-        item.favorite,
-        item.title,
-        item.uploader,
+        displayFields(item),
         typeof item.sourceUrl === 'string' ? item.sourceUrl : null,
-        item.thumbnailUrl,
-        item.fileSize,
-        item.duration,
-        item.downloadedAt,
     ]));
 }
 
@@ -560,13 +550,16 @@ function render() {
     // Close open context menus to tear down their document-level listeners
     closeOpenMenus();
 
-    // Clean up previous virtualization scroll listener
+    const filtered = getFilteredItems();
     if (scrollCleanup) {
         scrollCleanup();
         scrollCleanup = null;
+        // Keep the existing geometry until the new window has read scrollTop.
+        if (view !== 'list' || filtered.length <= VIRTUAL_THRESHOLD) {
+            container.style.removeProperty('--yt-spacer-top');
+            container.style.removeProperty('--yt-spacer-bottom');
+        }
     }
-
-    const filtered = getFilteredItems();
 
     // Empty state
     if (filtered.length === 0) {
@@ -597,60 +590,52 @@ function renderWithReset() {
     render();
 }
 
-/**
- * Render grid view using keyed renderList for add/remove/reorder diffing.
- * Cards use CSS `content-visibility: auto` for soft virtualization.
- *
- * Always creates fresh cards rather than partial in-place updates, because
- * library entries have many display fields (thumbnail, duration, title,
- * uploader, metadata) and partial reconciliation risks leaving stale data.
- * renderList handles keyed add/remove/reorder efficiently; the per-item
- * cost of recreating a card is low (no network requests -- thumbnails
- * reload from cache on re-render).
- *
- * @param {Array<object>} filtered
- */
-function renderGrid(filtered) {
-    container.className = 'yt-library-container yt-library-container--grid';
+// Keep unchanged nodes attached. Even reinserting a node in the same position
+// can discard focus. Rebuild a row only if its view or visible fields changed.
+const rowKeys = new WeakMap();
 
-    renderList(container, filtered, {
-        getKey: (item) => item.id,
-        render: (item, existing) => {
-            const card = createGridCard(item);
-            // renderList inserts the returned node, so detach the previous card first.
-            existing?.remove();
-            return card;
-        },
+function renderItems(filtered, create, top = 0, bottom = 0) {
+    const existing = new Map();
+    for (const child of Array.from(container.children)) {
+        const key = rowKeys.get(child);
+        if (key) existing.set(key, child);
+        else child.remove(); // unkeyed spacer
+    }
+
+    const nodes = filtered.map((item) => {
+        const key = JSON.stringify([view, displayFields(item)]);
+        const node = existing.get(key) || create(item);
+        rowKeys.set(node, key);
+        existing.delete(key);
+        return node;
+    });
+    for (const obsolete of existing.values()) obsolete.remove();
+
+    function spacer(side) {
+        const node = document.createElement('div');
+        node.className = 'yt-list-spacer yt-list-spacer--' + side;
+        return node;
+    }
+    if (top > 0) nodes.unshift(spacer('top'));
+    if (bottom > 0) nodes.push(spacer('bottom'));
+    nodes.forEach((node, index) => {
+        const current = container.children[index] || null;
+        if (current !== node) container.insertBefore(node, current);
     });
 }
 
-/**
- * Render list view. Uses keyed renderList for small lists; switches
- * to windowed virtualization above VIRTUAL_THRESHOLD items.
- *
- * Like renderGrid, always creates fresh rows to ensure full
- * reconciliation of all displayed fields.
- *
- * @param {Array<object>} filtered
- */
+function renderGrid(filtered) {
+    container.className = 'yt-library-container yt-library-container--grid';
+    renderItems(filtered, createGridCard);
+}
+
 function renderListMode(filtered) {
     container.className = 'yt-library-container yt-library-container--list';
-
     if (filtered.length > VIRTUAL_THRESHOLD) {
         renderVirtualList(filtered);
-        return;
+    } else {
+        renderItems(filtered, createListRow);
     }
-
-    // Non-windowed keyed render for small lists. Rows use CSS
-    // content-visibility: auto for soft virtualization.
-    renderList(container, filtered, {
-        getKey: (item) => item.id,
-        render: (item, existing) => {
-            const row = createListRow(item);
-            existing?.remove();
-            return row;
-        },
-    });
 }
 
 /**
@@ -693,29 +678,7 @@ function renderVirtualList(filtered) {
         container.style.setProperty('--yt-spacer-top', topHeight + 'px');
         container.style.setProperty('--yt-spacer-bottom', bottomHeight + 'px');
 
-        // Clear and rebuild
-        while (container.firstChild) container.firstChild.remove();
-
-        // Top spacer
-        if (topHeight > 0) {
-            const topSpacer = document.createElement('div');
-            topSpacer.className = 'yt-list-spacer yt-list-spacer--top';
-            container.appendChild(topSpacer);
-        }
-
-        // Visible rows
-        const fragment = document.createDocumentFragment();
-        for (let i = startIdx; i < endIdx; i++) {
-            fragment.appendChild(createListRow(filtered[i]));
-        }
-        container.appendChild(fragment);
-
-        // Bottom spacer
-        if (bottomHeight > 0) {
-            const bottomSpacer = document.createElement('div');
-            bottomSpacer.className = 'yt-list-spacer yt-list-spacer--bottom';
-            container.appendChild(bottomSpacer);
-        }
+        renderItems(filtered.slice(startIdx, endIdx), createListRow, topHeight, bottomHeight);
     }
 
     renderWindow();
@@ -731,12 +694,6 @@ function renderVirtualList(filtered) {
     scrollCleanup = () => {
         container.removeEventListener('scroll', onScroll);
         cancelAnimationFrame(rafId);
-        // Clear spacer styles and unkeyed spacer nodes from the windowed render.
-        container.style.removeProperty('--yt-spacer-top');
-        container.style.removeProperty('--yt-spacer-bottom');
-        for (const spacer of container.querySelectorAll('.yt-list-spacer')) {
-            spacer.remove();
-        }
     };
 }
 

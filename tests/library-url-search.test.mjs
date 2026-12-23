@@ -41,10 +41,31 @@ class Element extends EventTarget {
     children = [];
     parentNode = null;
     mutations = 0;
+    detachments = 0;
     className = '';
     hidden = false;
     open = false;
-    scrollTop = 0;
+    #offset = 0;
+
+    get scrollTop() {
+        // Reading scrollTop forces layout. Spacer removal can shrink the scroll range.
+        let height = 0;
+        for (const child of this.children) {
+            if (child.classList.contains('yt-list-spacer')) {
+                const side = child.classList.contains('yt-list-spacer--top') ? 'top' : 'bottom';
+                height += parseInt(this.style.getPropertyValue('--yt-spacer-' + side), 10) || 0;
+            } else {
+                height += 49;
+            }
+        }
+        this.#offset = Math.min(this.#offset, Math.max(0, height - this.clientHeight));
+        return this.#offset;
+    }
+
+    set scrollTop(value) {
+        this.#offset = value;
+    }
+
     clientHeight = 98;
 
     classList = {
@@ -123,6 +144,7 @@ class Element extends EventTarget {
     remove() {
         const parent = this.parentNode;
         if (parent === null) return;
+        this.detachments++;
         parent.children.splice(parent.children.indexOf(this), 1);
         parent.mutations++;
         this.parentNode = null;
@@ -321,7 +343,7 @@ for (const mode of ['grid', 'list']) {
         const panel = createPanel(mode);
         const cases = [
             { id: 'missing', fields: {}, query: 'undefined' },
-            { id: 'null', fields: { sourceUrl: null }, query: 'null' },
+            { id: 'absent', fields: { sourceUrl: null }, query: 'null' },
             { id: 'number', fields: { sourceUrl: 493820 }, query: '493820' },
             { id: 'boolean', fields: { sourceUrl: true }, query: 'true' },
             { id: 'object', fields: { sourceUrl: { marker: 'object-token' } }, query: '[object object]' },
@@ -335,8 +357,7 @@ for (const mode of ['grid', 'list']) {
         assertRows(panel, cases.map(({ id }) => id));
 
         for (const { id, query } of cases) {
-            // Exclude the case name from its title when it equals the coerced value.
-            panel.search(query === id ? ` ${query} ` : query);
+            panel.search(query);
             assertRows(panel, []);
             panel.search(`fixture ${id}`);
             assertRows(panel, [id]);
@@ -359,10 +380,16 @@ for (const mode of ['grid', 'list']) {
             panel.update(type, entries);
             assertRows(panel, ['anchor', 'moving']);
 
+            const anchor = panel.container.firstChild;
+            const detachments = anchor.detachments;
             panel.update(type, changed);
             assertRows(panel, ['anchor']);
+            assert.ok(panel.container.firstChild === anchor);
+            assert.equal(anchor.detachments, detachments);
             panel.update(type, entries);
             assertRows(panel, ['anchor', 'moving']);
+            assert.ok(panel.container.firstChild === anchor);
+            assert.equal(anchor.detachments, detachments);
 
             const nodes = [...panel.container.children];
             const mutations = panel.container.mutations;
@@ -395,9 +422,11 @@ test('windowed list preserves passive scroll and tears down spacers and pending 
     assert.deepEqual(windowKeys(), keysInRange(90, 112));
     assert.equal(panel.container.querySelectorAll('.yt-list-spacer').length, 2);
 
+    const visible = panel.container.children[1];
     const revised = [{ ...entries[0], sourceUrl: `${sourceBase}/updated` }, ...entries.slice(1)];
     panel.update('library-update', revised);
     assert.equal(panel.container.scrollTop, 49 * 100);
+    assert.ok(panel.container.children[1] === visible);
     assert.deepEqual(windowKeys(), keysInRange(90, 112));
 
     panel.container.dispatchEvent(new Event('scroll'));
