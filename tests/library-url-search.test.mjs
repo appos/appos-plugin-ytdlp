@@ -365,6 +365,40 @@ for (const mode of ['grid', 'list']) {
     });
 
     for (const type of ['state-update', 'library-update']) {
+        test(`${mode} preserves a menu on ${type} until its row is removed`, () => {
+            const panel = createPanel(mode);
+            const item = { id: 'clip', title: 'Clip', sourceUrl: sourceBase + '/match' };
+            panel.search('match');
+            panel.update(type, [item]);
+            const node = panel.container.firstChild;
+            const menu = [...descendants(node)].find((child) => child.tagName === 'details');
+            menu.open = true;
+            menu.dispatchEvent(new Event('toggle'));
+            panel.flushFrames();
+
+            panel.update(type, [{ ...item, sourceUrl: sourceBase + '/match-two' }]);
+            assertRows(panel, ['clip']);
+            assert.ok(panel.container.firstChild === node);
+            assert.equal(menu.open, true);
+
+            panel.update(type, [{ ...item, sourceUrl: sourceBase + '/other' }]);
+            assertRows(panel, []);
+            assert.equal(menu.open, false);
+        });
+
+        test(`${mode} shows each matching ID once on ${type}`, () => {
+            const panel = createPanel(mode);
+            const item = { id: 'clip', title: 'Clip', sourceUrl: sourceBase + '/target' };
+            const other = { id: 'other', title: 'Another target' };
+            panel.search('target');
+            panel.sort('title');
+            panel.update(type, [{ ...item, title: 'Zed' }, other, item, item]);
+            assertRows(panel, ['other', 'clip']);
+            assert.equal(panel.container.children[1].getAttribute('aria-label'), 'Clip');
+            panel.update(type, [other, { ...item, sourceUrl: sourceBase + '/other' }, item]);
+            assertRows(panel, ['other', 'clip']);
+        });
+
         test(`${mode} refreshes URL-only changes on ${type} and skips identical updates`, () => {
             const panel = createPanel(mode);
             const entries = [

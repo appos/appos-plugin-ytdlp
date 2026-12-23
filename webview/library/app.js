@@ -176,7 +176,14 @@ function getFilteredItems() {
             break;
     }
 
-    return result;
+    // Actions are keyed by ID. For a repeated ID keep the first matching
+    // entry in the selected sort order, before computing window geometry.
+    const seen = new Set();
+    return result.filter((item) => {
+        if (seen.has(item.id)) return false;
+        seen.add(item.id);
+        return true;
+    });
 }
 
 // ── Context menu ──────────────────────────────────────────────────
@@ -530,26 +537,15 @@ const VIRTUAL_BUFFER = 10;
 /** Must match .yt-lib-row { block-size } in styles.css (49px). */
 const LIST_ROW_HEIGHT = 49;
 
-/**
- * Main render function -- updates the library container.
- * Called on data changes (state-update, library-update) without
- * resetting scroll position to preserve the user's place.
- */
-/**
- * Close any open context menus before DOM mutations. Ensures document-level
- * listeners attached by `<details>` toggle handlers are properly cleaned up
- * even when the owning DOM node is about to be removed by rerender.
- */
-function closeOpenMenus() {
-    for (const menu of container.querySelectorAll('details.yt-ctx-menu[open]')) {
+// Close menus before detaching rows so their toggle handlers release
+// document-level listeners. Leave retained rows alone on passive updates.
+function closeOpenMenus(root = container) {
+    for (const menu of root.querySelectorAll('details.yt-ctx-menu[open]')) {
         menu.open = false;
     }
 }
 
 function render() {
-    // Close open context menus to tear down their document-level listeners
-    closeOpenMenus();
-
     const filtered = getFilteredItems();
     if (scrollCleanup) {
         scrollCleanup();
@@ -563,6 +559,7 @@ function render() {
 
     // Empty state
     if (filtered.length === 0) {
+        closeOpenMenus();
         container.replaceChildren();
         container.hidden = true;
         emptyState.hidden = false;
@@ -586,6 +583,7 @@ function render() {
  * without reset so the user's scroll position is preserved.
  */
 function renderWithReset() {
+    closeOpenMenus();
     container.scrollTop = 0;
     render();
 }
@@ -609,7 +607,10 @@ function renderItems(filtered, create, top = 0, bottom = 0) {
         existing.delete(key);
         return node;
     });
-    for (const obsolete of existing.values()) obsolete.remove();
+    for (const obsolete of existing.values()) {
+        closeOpenMenus(obsolete);
+        obsolete.remove();
+    }
 
     function spacer(side) {
         const node = document.createElement('div');
@@ -620,7 +621,10 @@ function renderItems(filtered, create, top = 0, bottom = 0) {
     if (bottom > 0) nodes.push(spacer('bottom'));
     nodes.forEach((node, index) => {
         const current = container.children[index] || null;
-        if (current !== node) container.insertBefore(node, current);
+        if (current !== node) {
+            if (node.parentNode === container) closeOpenMenus(node);
+            container.insertBefore(node, current);
+        }
     });
 }
 
@@ -654,7 +658,6 @@ function renderVirtualList(filtered) {
      * Render the visible window based on current scroll position.
      */
     function renderWindow() {
-        closeOpenMenus();
         const scrollTop = container.scrollTop;
         const viewportHeight = container.clientHeight;
 
@@ -686,6 +689,7 @@ function renderVirtualList(filtered) {
     // Throttled scroll handler via rAF
     let rafId = 0;
     const onScroll = () => {
+        closeOpenMenus();
         cancelAnimationFrame(rafId);
         rafId = requestAnimationFrame(renderWindow);
     };
