@@ -140,7 +140,14 @@ function formatDate(iso) {
  * @returns {Array<object>}
  */
 function getFilteredItems() {
-    let result = items;
+    // The host resolves actions with getLibrary().find by ID. Use the same
+    // first storage entry before filtering so a match cannot target another file.
+    const seen = new Set();
+    let result = items.filter((item) => {
+        if (seen.has(item.id)) return false;
+        seen.add(item.id);
+        return true;
+    });
 
     // Favorites filter
     if (favsOnly) {
@@ -159,8 +166,7 @@ function getFilteredItems() {
         });
     }
 
-    // Sort
-    result = [...result];
+    // Sort the filtered copy.
     switch (sort) {
         case 'newest':
             result.sort((a, b) => (b.downloadedAt || '').localeCompare(a.downloadedAt || ''));
@@ -176,14 +182,7 @@ function getFilteredItems() {
             break;
     }
 
-    // Actions are keyed by ID. For a repeated ID keep the first matching
-    // entry in the selected sort order, before computing window geometry.
-    const seen = new Set();
-    return result.filter((item) => {
-        if (seen.has(item.id)) return false;
-        seen.add(item.id);
-        return true;
-    });
+    return result;
 }
 
 // ── Context menu ──────────────────────────────────────────────────

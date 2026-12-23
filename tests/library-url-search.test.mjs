@@ -175,7 +175,9 @@ function createPanel(view) {
     const container = mount('div', 'library-container');
     const emptyState = mount('div', 'empty-state');
     mount('div', 'degraded-banner');
-    mount('dialog', 'delete-confirm-dialog');
+    const dialog = mount('dialog', 'delete-confirm-dialog');
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
     mount('p', 'delete-confirm-msg');
     mount('button', 'delete-confirm-cancel');
     mount('button', 'delete-confirm-ok');
@@ -226,6 +228,7 @@ function createPanel(view) {
     const panel = {
         container,
         emptyState,
+        document,
         sent,
         update(type, entries) {
             const payload = type === 'state-update'
@@ -370,6 +373,7 @@ for (const mode of ['grid', 'list']) {
             const item = { id: 'clip', title: 'Clip', sourceUrl: sourceBase + '/match' };
             panel.search('match');
             panel.update(type, [item]);
+            assertRows(panel, ['clip']);
             const node = panel.container.firstChild;
             const menu = [...descendants(node)].find((child) => child.tagName === 'details');
             menu.open = true;
@@ -392,11 +396,42 @@ for (const mode of ['grid', 'list']) {
             const other = { id: 'other', title: 'Another target' };
             panel.search('target');
             panel.sort('title');
-            panel.update(type, [{ ...item, title: 'Zed' }, other, item, item]);
+            const first = { ...item, title: 'Zed', filePath: 'first' };
+            const later = { ...item, sourceUrl: sourceBase + '/target-later', filePath: 'second' };
+            const snapshot = [first, other, later, later];
+            panel.update(type, snapshot);
+            assertRows(panel, ['other', 'clip']);
+            const row = panel.container.children[1];
+            assert.equal(row.getAttribute('aria-label'), first.title);
+            const click = (label) => [...descendants(row)].find((node) => (
+                node.tagName === 'button' && node.textContent === label
+            )).dispatchEvent(new Event('click'));
+
+            // library-panel.ts uses the first storage match for both actions.
+            const target = (action) => snapshot.find((entry) => entry.id === action.id);
+            click('Copy source URL');
+            const copy = panel.sent.at(-1);
+            assert.equal(copy.type, 'copy-url');
+            assert.ok(target(copy).sourceUrl === first.sourceUrl);
+            click('Delete from disk');
+            const dialog = panel.document.getElementById('delete-confirm-dialog');
+            assert.equal(dialog.open, true);
+            assert.ok(panel.document.getElementById('delete-confirm-msg').textContent.includes(first.title));
+            panel.document.getElementById('delete-confirm-ok').dispatchEvent(new Event('click'));
+            const deletion = panel.sent.at(-1);
+            assert.equal(deletion.type, 'delete-item');
+            assert.equal(deletion.deleteFromDisk, true);
+            assert.equal(target(deletion).filePath, 'first');
+            assert.equal(dialog.open, false);
+
+            panel.search('target-later');
+            assertRows(panel, []);
+            panel.search('target');
+            panel.update(type, [other, { ...item, sourceUrl: sourceBase + '/other' }, item]);
+            assertRows(panel, ['other']);
+            panel.update(type, [other, item, later]);
             assertRows(panel, ['other', 'clip']);
             assert.equal(panel.container.children[1].getAttribute('aria-label'), 'Clip');
-            panel.update(type, [other, { ...item, sourceUrl: sourceBase + '/other' }, item]);
-            assertRows(panel, ['other', 'clip']);
         });
 
         test(`${mode} refreshes URL-only changes on ${type} and skips identical updates`, () => {
